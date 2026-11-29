@@ -18,3 +18,5 @@
 Codex 저장소에는 하나의 대화를 두 app-server가 동시에 쓰지 못하도록 제한하고, 이미 열린 대화를 별도 프로세스에서 재개할 때 충돌할 수 있다는 사례가 있다. 특히 [Windows 데스크톱에서 외부 클라이언트의 재개 충돌 사례](https://github.com/openai/codex/issues/37450)와 [쓰기 잠금 및 읽기 전용 조회 설명](https://github.com/openai/codex/issues/40558)을 참고한다. 이는 보고된 사례이며 현재 설치된 버전에서 모든 대화의 상태를 입증하지는 않는다. 잠금을 삭제하거나 데스크톱 프로세스를 종료하여 우회하지 않는다.
 
 2026-11-29 현재 설치된 Windows 데스크톱 Codex에서 이 프로젝트의 진행 중인 대화를 대상으로 별도 app-server의 `thread/resume`을 메시지 전송 없이 시도했다. `already has an active writer` 응답으로 거부됐다. 데스크톱의 기본 제어 소켓을 통한 proxy 초기화도 연결 실패했다. 따라서 현재 열려 있는 대화의 직접 전송은 검증된 경로가 없으며, 대화 목록과 이력 조회 성공을 전송 지원으로 간주하지 않는다.
+
+같은 날 별도의 격리된 폴더에서 `workspace-write` 모드로 파일 생성을 시험했다. Codex 도구가 `app runtime provisioning service is unavailable; refusing helper fallback` 오류를 반환했고 파일은 생성되지 않았다. Codex 샌드박스 서비스는 실행 중이며 버전이 붙은 Primary Runtime 패키지들이 설치되어 있지만, `RegisteredCore` 레지스트리 키는 발견되지 않았다. [유사한 오류에 대한 공식 저장소의 사용자 보고](https://github.com/openai/codex/issues/63716)가 있으나 이 환경에서 등록 누락이 원인이라는 증거는 아직 없다. 설정 변경이나 보안 경계 우회 없이 추가 진단이 필요하다.

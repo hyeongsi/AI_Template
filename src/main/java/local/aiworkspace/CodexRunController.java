@@ -14,23 +14,24 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** First execution mode is deliberately read-only; no approval is silently granted. */
+/** Execution uses an explicitly selected sandbox; approval requests are never granted. */
 @RestController
 @RequestMapping("/api/tasks/{taskId}/run")
 public class CodexRunController {
-    public record RunRequest(String cwd, boolean acknowledgeUncertain) {}
+    public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode) {}
     public record FollowupRequest(String prompt) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools) {}
     private static class Run {
         volatile String status = "STARTING", threadId, error;
         volatile Process process;
         volatile boolean turnSent;
-        final String cwd, runId, startedAt, prompt;
+        volatile int failedTools;
+        final String cwd, runId, startedAt, prompt, mode;
         final StringBuilder output = new StringBuilder();
-        Run(String cwd, String prompt, String threadId) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); if (view.output() != null) this.output.append(view.output()); }
+        Run(String cwd, String prompt, String threadId, String mode) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); if (view.output() != null) this.output.append(view.output()); }
         synchronized void append(String value) { int remaining = 100_000 - output.length(); if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -65,13 +66,15 @@ public class CodexRunController {
         var task = tasks.requireTask(taskId);
         if (!"DRAFT".equals(task.status())) throw new ResponseStatusException(HttpStatus.CONFLICT, "실행 전 작업만 실행할 수 있습니다.");
         if (request.cwd() == null || request.cwd().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "작업 폴더를 입력하세요.");
+        String mode = request.mode() == null ? "read-only" : request.mode();
+        if (!Set.of("read-only", "workspace-write").contains(mode)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 작업 권한입니다.");
         Path cwd;
         try { cwd = Path.of(request.cwd()); if (!cwd.isAbsolute() || !Files.isDirectory(cwd)) throw new IllegalArgumentException(); cwd = cwd.toRealPath(); }
         catch (Exception e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "존재하는 절대 폴더 경로를 입력하세요."); }
         Run old = runs.get(taskId);
         if (old != null && (old.status.equals("STARTING") || old.status.equals("RUNNING"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 실행 중인 작업입니다.");
         if (old != null && old.status.equals("UNKNOWN") && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행의 결과를 확인한 후 재실행을 선택하세요.");
-        var run = new Run(cwd.toString(), task.prompt(), null);
+        var run = new Run(cwd.toString(), task.prompt(), null, mode);
         return queue(taskId, old, run);
     }
     @PostMapping("/followup") public synchronized RunView followup(@PathVariable String taskId, @RequestBody FollowupRequest input) {
@@ -80,7 +83,7 @@ public class CodexRunController {
         Run old = runs.get(taskId);
         if (old == null || !("COMPLETED".equals(old.status) || "FAILED".equals(old.status)) || old.threadId == null || old.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과가 확인된 대화에서만 이어서 보낼 수 있습니다.");
         if (old.process != null && old.process.isAlive()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행이 정리 중입니다. 잠시 후 다시 시도하세요.");
-        return queue(taskId, old, new Run(old.cwd, input.prompt(), old.threadId));
+        return queue(taskId, old, new Run(old.cwd, input.prompt(), old.threadId, old.mode));
     }
     private RunView queue(String taskId, Run old, Run run) {
         var records = history.computeIfAbsent(taskId, id -> new ArrayList<>());
@@ -93,7 +96,7 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0) : run.view();
     }
     @GetMapping("/history") public synchronized List<RunView> history(@PathVariable String taskId) {
         tasks.requireTask(taskId);
@@ -116,8 +119,8 @@ public class CodexRunController {
                     if (event.has("id") && event.has("error")) { if (event.path("id").asInt(-1) == 3) run.turnSent = false; throw new IOException(event.path("error").path("message").asText("Codex 요청 실패")); }
                     if (event.path("id").asInt(-1) == 1 && event.has("result")) {
                         send(writer, Map.of("method","initialized"));
-                        if (run.threadId == null) send(writer, Map.of("id",2,"method","thread/start","params",Map.of("cwd",run.cwd,"approvalPolicy","never","sandbox","read-only")));
-                        else send(writer, Map.of("id",2,"method","thread/resume","params",Map.of("threadId",run.threadId,"excludeTurns",true,"approvalPolicy","never","sandbox","read-only")));
+                        if (run.threadId == null) send(writer, Map.of("id",2,"method","thread/start","params",Map.of("cwd",run.cwd,"approvalPolicy","never","sandbox",run.mode)));
+                        else send(writer, Map.of("id",2,"method","thread/resume","params",Map.of("threadId",run.threadId,"excludeTurns",true,"approvalPolicy","never","sandbox",run.mode)));
                     } else if (event.path("id").asInt(-1) == 2 && event.has("result")) {
                         run.threadId = event.path("result").path("thread").path("id").asText();
                         if (run.threadId.isBlank()) throw new IOException("대화를 생성하지 못했습니다.");
@@ -129,6 +132,8 @@ public class CodexRunController {
                         if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) run.status = "RUNNING";
                     } else if (event.path("method").asText().equals("item/agentMessage/delta")) {
                         run.append(event.path("params").path("delta").asText(""));
+                    } else if (isFailedToolEvent(event)) {
+                        run.failedTools++;
                     } else if (event.path("method").asText().equals("turn/completed")) {
                         String status = event.path("params").path("turn").path("status").asText();
                         if (run.status.equals("FAILED") || run.status.equals("UNKNOWN")) return;
@@ -150,6 +155,10 @@ public class CodexRunController {
             deadline.cancel(false); if (run.process != null) run.process.destroyForcibly();
             try { persist(); } catch (IOException e) { run.error = "실행 결과를 디스크에 저장하지 못했습니다. 현재 화면에서 결과를 확인하세요."; }
         }
+    }
+    static boolean isFailedToolEvent(JsonNode event) {
+        JsonNode item = event.path("params").path("item");
+        return event.path("method").asText().equals("item/completed") && item.path("status").asText().equals("failed") && Set.of("commandExecution", "fileChange", "mcpToolCall").contains(item.path("type").asText());
     }
     private synchronized void persist() throws IOException {
         Files.createDirectories(file.getParent());

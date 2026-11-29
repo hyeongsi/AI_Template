@@ -17,19 +17,21 @@ class CodexRunControllerTest {
         when(codex.findCodex()).thenReturn(directory.resolve("not-a-codex-executable").toString());
         var runner = new CodexRunController(new ObjectMapper(), tasks, codex, directory.toString());
         try {
-            assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest("not-an-absolute-path", false)));
-            runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false));
+            assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest("not-an-absolute-path", false, "read-only")));
+            assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "danger-full-access")));
+            runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "read-only"));
             long deadline = System.nanoTime() + 3_000_000_000L;
             while ((runner.status(task.id()).status().equals("STARTING") || !java.nio.file.Files.readString(directory.resolve("runs.json")).contains("FAILED")) && System.nanoTime() < deadline) Thread.sleep(10);
             var result = runner.status(task.id());
             assertEquals("FAILED", result.status());
             assertNotNull(result.error());
             tasks.updateDraft(task.id(), new TaskController.DraftUpdate("변경", "새 요청"));
-            runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false));
+            runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "workspace-write"));
             deadline = System.nanoTime() + 3_000_000_000L;
             while (runner.status(task.id()).status().equals("STARTING") && System.nanoTime() < deadline) Thread.sleep(10);
             assertEquals(2, runner.history(task.id()).size());
             assertEquals("새 요청", runner.history(task.id()).get(0).prompt());
+            assertEquals("workspace-write", runner.history(task.id()).get(0).mode());
             assertEquals("내용", runner.history(task.id()).get(1).prompt());
             while (!java.nio.file.Files.readString(directory.resolve("runs.json")).contains("새 요청") && System.nanoTime() < deadline) Thread.sleep(10);
         } finally { runner.shutdown(); }
@@ -40,12 +42,12 @@ class CodexRunControllerTest {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "내용", null, null, null, null));
-        var running = new CodexRunController.RunView("RUNNING", "thread", "partial", null, directory.toString(), null, null, null);
+        var running = new CodexRunController.RunView("RUNNING", "thread", "partial", null, directory.toString(), null, null, null, null, 0);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), running));
         var runner = new CodexRunController(mapper, tasks, mock(CodexController.class), directory.toString());
         try {
             assertEquals("UNKNOWN", runner.status(task.id()).status());
-            assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false)));
+            assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "read-only")));
             assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("재전송")));
         } finally { runner.shutdown(); }
     }
@@ -53,7 +55,7 @@ class CodexRunControllerTest {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "첫 질문", null, null, null, null));
-        var previous = new CodexRunController.RunView("COMPLETED", "thread-id", "첫 응답", null, directory.toString(), "run-id", "2026-01-01T00:00:00Z", "첫 질문");
+        var previous = new CodexRunController.RunView("COMPLETED", "thread-id", "첫 응답", null, directory.toString(), "run-id", "2026-01-01T00:00:00Z", "첫 질문", "workspace-write", 0);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(previous)));
         var codex = mock(CodexController.class);
         when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
@@ -62,8 +64,15 @@ class CodexRunControllerTest {
             var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이어서 질문"));
             assertEquals("thread-id", next.threadId());
             assertEquals("이어서 질문", next.prompt());
+            assertEquals("workspace-write", next.mode());
             assertEquals(2, runner.history(task.id()).size());
             assertEquals("첫 응답", runner.history(task.id()).get(1).output());
         } finally { runner.shutdown(); }
+    }
+    @Test void identifiesOnlyFailedCompletedToolEvents() throws Exception {
+        var mapper = new ObjectMapper();
+        assertTrue(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"fileChange\",\"status\":\"failed\"}}}")));
+        assertFalse(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"agentMessage\",\"status\":\"failed\"}}}")));
+        assertFalse(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"fileChange\",\"status\":\"failed\"}}}")));
     }
 }

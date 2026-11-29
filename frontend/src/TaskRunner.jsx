@@ -11,6 +11,7 @@ export default function TaskRunner({task}) {
   const [loading, setLoading] = useState(false);
   const [acknowledge, setAcknowledge] = useState(false);
   const [message, setMessage] = useState('');
+  const [mode, setMode] = useState('read-only');
   async function refresh() {
     try { const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run'); if (!r.ok) throw new Error(); setRun(await r.json()); }
     catch { setError('실행 상태를 확인할 수 없습니다.'); }
@@ -23,7 +24,7 @@ export default function TaskRunner({task}) {
   async function start(event) {
     event.preventDefault(); setLoading(true); setError('');
     try {
-      const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cwd, acknowledgeUncertain:acknowledge})});
+      const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cwd, mode, acknowledgeUncertain:acknowledge})});
       if (!r.ok) throw new Error(r.status === 409 ? '이미 실행 중이거나 이전 실행을 확인해야 합니다.' : '실행하지 못했습니다. 작업 폴더의 절대 경로를 확인하세요.');
       setRun(await r.json()); setAcknowledge(false);
     } catch (e) { setError(e.message); } finally { setLoading(false); }
@@ -40,11 +41,11 @@ export default function TaskRunner({task}) {
   const running = ['STARTING','RUNNING'].includes(run.status);
   return <section className="runner">
     <div className="codex-heading"><div><h3>Codex와 대화</h3><p className="muted">작업별 별도 대화에서 맥락을 이어갑니다.</p></div><span className="tag">{labels[run.status] || run.status}</span></div>
-    <p className="runner-note">읽기 전용 시험 실행입니다. 파일 수정과 승인·추가 입력 요청은 지원하지 않으며 각 응답은 최대 5분입니다.</p>
+    <p className="runner-note">{run.threadId ? (run.mode === 'workspace-write' ? '이 대화는 실험적인 작업 폴더 수정 모드입니다. 도구 환경에 따라 파일 변경이 실패할 수 있습니다.' : '이 대화는 읽기 전용 모드입니다.') : '새 대화의 실행 권한을 선택하세요.'} 승인·추가 입력 요청은 아직 지원하지 않아 거부되며, 각 응답은 최대 5분입니다.</p>
     {run.status === 'UNKNOWN' && <div className="availability in_use">실행 결과를 확인할 수 없습니다. Codex 대화를 먼저 확인하세요.</div>}
     {run.threadId && <><p className="muted run-id">Codex 대화 ID: {run.threadId}</p><ChatHistory taskId={task.id} run={run}/><ChatTemplatePicker disabled={running || loading || !['COMPLETED','FAILED'].includes(run.status)} onInsert={text => setMessage(previous => previous.trim() ? previous + '\n\n' + text : text)}/><form className="chat-compose" onSubmit={sendMessage}><label htmlFor="chat-message">이 대화에 이어서 메시지 보내기</label><textarea id="chat-message" rows="3" placeholder="이전 대화에 이어서 요청을 입력하세요" value={message} disabled={running || loading || !['COMPLETED','FAILED'].includes(run.status)} onChange={e => setMessage(e.target.value)} onKeyDown={e => {if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); if (message.trim()) e.currentTarget.form.requestSubmit();}}}/><small className="muted">Enter로 보내기 · Shift+Enter로 줄 바꿈</small><button className="primary" disabled={running || loading || !['COMPLETED','FAILED'].includes(run.status) || !message.trim()}>{running ? '응답 중…' : '보내기'}</button></form></>}
-    <details className="new-chat" open={!run.threadId}><summary>새 대화 시작</summary><form onSubmit={start}><label>작업 폴더 절대 경로<input required placeholder="예: D:\\workspace\\my-project" value={cwd} disabled={running || loading} onChange={e => setCwd(e.target.value)}/></label>{run.status === 'UNKNOWN' && <label className="run-ack"><input type="checkbox" checked={acknowledge} onChange={e => setAcknowledge(e.target.checked)}/>이전 실행 결과를 확인했으며 새 대화를 시작하겠습니다.</label>}<button className="secondary" disabled={running || loading || (run.status === 'UNKNOWN' && !acknowledge)}>{running ? '실행 중…' : '저장된 요청문으로 새 대화 시작'}</button></form></details>
-    {error && <p className="codex-error" role="alert">{error}</p>}{run.error && <p className="codex-error" role="alert">{run.error}</p>}{run.cwd && <p className="muted run-id">실행 폴더: {run.cwd}</p>}
+    <details className="new-chat" open={!run.threadId}><summary>새 대화 시작</summary><form onSubmit={start}><label>작업 폴더 절대 경로<input required placeholder="예: D:\\workspace\\my-project" value={cwd} disabled={running || loading} onChange={e => setCwd(e.target.value)}/></label><fieldset className="run-modes" disabled={running || loading}><legend>실행 권한</legend><label><input type="radio" name="run-mode" checked={mode === 'read-only'} onChange={() => setMode('read-only')}/>읽기 전용 — 파일을 변경하지 않는 분석</label><label><input type="radio" name="run-mode" checked={mode === 'workspace-write'} onChange={() => setMode('workspace-write')}/>작업 폴더 수정 (실험 중) — 선택한 폴더의 파일 변경 허용</label></fieldset><p className="muted">작업 폴더 수정 모드는 현재 환경에서 도구 실행에 실패할 수 있으며, 임시 파일 쓰기도 허용할 수 있습니다. 추가 권한이나 사용자 입력이 필요한 요청은 거부됩니다. 이 대화의 후속 메시지에도 같은 권한이 적용됩니다.</p>{run.status === 'UNKNOWN' && <label className="run-ack"><input type="checkbox" checked={acknowledge} onChange={e => setAcknowledge(e.target.checked)}/>이전 실행 결과를 확인했으며 새 대화를 시작하겠습니다.</label>}<button className="secondary" disabled={running || loading || (run.status === 'UNKNOWN' && !acknowledge)}>{running ? '실행 중…' : '저장된 요청문으로 새 대화 시작'}</button></form></details>
+    {error && <p className="codex-error" role="alert">{error}</p>}{run.error && <p className="codex-error" role="alert">{run.error}</p>}{run.failedTools > 0 && <div className="availability in_use" role="status">도구 실행 {run.failedTools}건이 실패했습니다. 응답 완료는 작업 성공을 의미하지 않습니다. Codex 응답과 실제 결과를 확인하세요.</div>}{run.cwd && <p className="muted run-id">실행 폴더: {run.cwd}</p>}
     <RunHistory taskId={task.id} status={run.status}/>
   </section>;
 }
