@@ -14,7 +14,7 @@ function App() {
   const [menus, setMenus] = useState(defaultMenus);
   const [tasks, setTasks] = useState([]); const [taskSaving, setTaskSaving] = useState(false);
   async function refresh() { setLoading(true); try { setTemplates(await api('/api/templates')); setError(''); } catch (e) { setError(e.message); } finally { setLoading(false); } }
-  useEffect(() => { refresh(); api('/api/menus').then(setMenus).catch(() => setError('메뉴를 불러오지 못했습니다. 서버 연결을 확인해 주세요.')); }, []);
+  useEffect(() => { refresh(); api('/api/menus').then(setMenus).catch(() => setError('메뉴를 불러오지 못했습니다. 서버 연결을 확인해 주세요.')); window.addEventListener('templates-changed', refresh); return () => window.removeEventListener('templates-changed', refresh); }, []);
   async function saveMenus(next) { const saved = await api('/api/menus', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(next)}); setMenus(saved); }
   async function refreshTasks() { try { setTasks(await api('/api/tasks')); setError(''); } catch (e) { setError(e.message); } }
   async function saveTask() { setTaskSaving(true); try { await api('/api/tasks', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:selected.title,templateId:selected.id,prompt:result})}); await refreshTasks(); setSelected(null); setPage('tasks'); } catch (e) { setError(e.message); } finally { setTaskSaving(false); } }

@@ -1,0 +1,19 @@
+import React, {useEffect, useRef, useState} from 'react';
+
+export default function SaveTemplateDialog({content, onClose}) {
+  const dialog = useRef(null);
+  const [form, setForm] = useState({title:'', cat:'사용자', when:'', prompt:content, done:''});
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { dialog.current?.showModal(); return () => { if (dialog.current?.open) dialog.current.close(); }; }, []);
+  async function save(event) {
+    event.preventDefault(); setSaving(true); setMessage('');
+    try {
+      const response = await fetch('/api/templates', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(form)});
+      if (!response.ok) throw new Error('템플릿을 저장하지 못했습니다.');
+      setSaved(true); setMessage('템플릿 관리에서 확인할 수 있습니다.'); window.dispatchEvent(new Event('templates-changed'));
+    } catch (error) {setMessage(error.message);} finally {setSaving(false);}
+  }
+  return <dialog ref={dialog} className="template-dialog" aria-labelledby="save-template-title" onCancel={event => {event.preventDefault(); if (!saving) onClose();}}><div className="dialog-heading"><div><h2 id="save-template-title">응답을 템플릿으로 저장</h2><p className="muted">본문을 검토하고 필요한 부분을 수정한 뒤 저장하세요.</p></div><button type="button" className="secondary" disabled={saving} onClick={onClose} aria-label="닫기">✕</button></div>{saved ? <div className="dialog-success" role="status"><strong>템플릿을 저장했습니다.</strong><p>{message}</p><button type="button" className="primary" onClick={onClose}>닫기</button></div> : <form onSubmit={save}><label>템플릿 이름<input autoFocus required maxLength="100" value={form.title} onChange={e => setForm({...form,title:e.target.value})}/></label><label>분류<input value={form.cat} onChange={e => setForm({...form,cat:e.target.value})}/></label><label>언제 사용하나요? <span className="muted">선택</span><input value={form.when} onChange={e => setForm({...form,when:e.target.value})}/></label><label>템플릿 본문<textarea required rows="12" value={form.prompt} onChange={e => setForm({...form,prompt:e.target.value})}/></label><p className="muted">[입력 항목] 형식으로 작성하면 사용 시 입력란이 생성됩니다.</p><label>완료 기준 <span className="muted">선택</span><textarea rows="2" value={form.done} onChange={e => setForm({...form,done:e.target.value})}/></label>{message && <p className="codex-error" role="alert">{message}</p>}<div className="task-actions"><button className="primary" disabled={saving}>{saving ? '저장 중…' : '템플릿 저장'}</button><button type="button" className="secondary" disabled={saving} onClick={onClose}>취소</button></div></form>}</dialog>;
+}

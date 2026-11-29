@@ -7,8 +7,9 @@ export default function ChatTemplatePicker({onInsert, disabled}) {
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/templates', {signal:controller.signal}).then(r => {if (!r.ok) throw new Error(); return r.json();}).then(setTemplates).catch(e => {if (e.name !== 'AbortError') setError('템플릿을 불러오지 못했습니다.');});
-    return () => controller.abort();
+    function load() { fetch('/api/templates', {signal:controller.signal}).then(r => {if (!r.ok) throw new Error(); return r.json();}).then(data => {setTemplates(data);setError('');}).catch(e => {if (e.name !== 'AbortError') setError('템플릿을 불러오지 못했습니다.');}); }
+    load(); window.addEventListener('templates-changed', load);
+    return () => {controller.abort(); window.removeEventListener('templates-changed', load);};
   }, []);
   const template = templates.find(item => item.id === selected);
   const fields = useMemo(() => template ? [...new Set([...template.prompt.matchAll(/\[([^\[\]\n]+)\]/g)].map(match => match[1]))] : [], [template]);
