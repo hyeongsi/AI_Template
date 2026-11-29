@@ -2,7 +2,9 @@ package local.aiworkspace;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -16,14 +18,16 @@ import java.util.concurrent.*;
 @RestController
 @RequestMapping("/api/tasks/{taskId}/run")
 public class CodexRunController {
-    public record RunRequest(String cwd) {}
+    public record RunRequest(String cwd, boolean acknowledgeUncertain) {}
     public record RunView(String status, String threadId, String output, String error, String cwd) {}
     private static class Run {
         volatile String status = "STARTING", threadId, error;
         volatile Process process;
+        volatile boolean turnSent;
         final String cwd;
         final StringBuilder output = new StringBuilder();
         Run(String cwd) { this.cwd = cwd; }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); if (view.output() != null) this.output.append(view.output()); }
         synchronized void append(String value) { int remaining = 100_000 - output.length(); if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
         synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd); }
     }
@@ -33,7 +37,19 @@ public class CodexRunController {
     private final ObjectMapper mapper;
     private final TaskController tasks;
     private final CodexController codex;
-    public CodexRunController(ObjectMapper mapper, TaskController tasks, CodexController codex) { this.mapper = mapper; this.tasks = tasks; this.codex = codex; }
+    private final Path file;
+    public CodexRunController(ObjectMapper mapper, TaskController tasks, CodexController codex, @Value("${workspace.data-dir:data}") String dataDir) throws IOException {
+        this.mapper = mapper; this.tasks = tasks; this.codex = codex; this.file = Path.of(dataDir, "runs.json");
+        if (Files.exists(file)) {
+            Map<String, RunView> saved = mapper.readValue(file.toFile(), new TypeReference<>() {});
+            saved.forEach((id, view) -> {
+                Run run = new Run(view);
+                if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.status = "UNKNOWN"; run.error = "서버가 실행 중 종료되어 결과를 확인해야 합니다. 재실행 전에 Codex 대화를 확인하세요."; }
+                runs.put(id, run);
+            });
+            persist();
+        }
+    }
 
     @PostMapping public synchronized RunView start(@PathVariable String taskId, @RequestBody RunRequest request) {
         var task = tasks.requireTask(taskId);
@@ -44,8 +60,10 @@ public class CodexRunController {
         catch (Exception e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "존재하는 절대 폴더 경로를 입력하세요."); }
         Run old = runs.get(taskId);
         if (old != null && (old.status.equals("STARTING") || old.status.equals("RUNNING"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 실행 중인 작업입니다.");
+        if (old != null && old.status.equals("UNKNOWN") && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행의 결과를 확인한 후 재실행을 선택하세요.");
         var run = new Run(cwd.toString());
         runs.put(taskId, run);
+        try { persist(); } catch (IOException e) { if (old == null) runs.remove(taskId); else runs.put(taskId, old); throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "실행 상태를 저장하지 못했습니다."); }
         workers.submit(() -> execute(run, task.prompt()));
         return run.view();
     }
@@ -55,7 +73,7 @@ public class CodexRunController {
         return run == null ? new RunView("NOT_STARTED", null, "", null, null) : run.view();
     }
     private void execute(Run run, String prompt) {
-        ScheduledFuture<?> deadline = timer.schedule(() -> { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다."; run.status = "FAILED"; if (run.process != null) run.process.destroyForcibly(); } }, 5, TimeUnit.MINUTES);
+        ScheduledFuture<?> deadline = timer.schedule(() -> { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다. Codex 대화에서 결과를 확인하세요."; run.status = run.turnSent ? "UNKNOWN" : "FAILED"; if (run.process != null) run.process.destroyForcibly(); } }, 5, TimeUnit.MINUTES);
         try {
             Process process = new ProcessBuilder(codex.findCodex(), "app-server").redirectError(ProcessBuilder.Redirect.DISCARD).start();
             run.process = process;
@@ -65,21 +83,24 @@ public class CodexRunController {
                 send(writer, Map.of("id",1,"method","initialize","params",Map.of("clientInfo",Map.of("name","ai_workspace","title","AI Workspace","version","0.1.0"))));
                 for (String line; (line = reader.readLine()) != null;) {
                     JsonNode event = mapper.readTree(line);
-                    if (event.has("id") && event.has("error")) throw new IOException(event.path("error").path("message").asText("Codex 요청 실패"));
+                    if (event.has("id") && event.has("error")) { if (event.path("id").asInt(-1) == 3) run.turnSent = false; throw new IOException(event.path("error").path("message").asText("Codex 요청 실패")); }
                     if (event.path("id").asInt(-1) == 1 && event.has("result")) {
                         send(writer, Map.of("method","initialized"));
                         send(writer, Map.of("id",2,"method","thread/start","params",Map.of("cwd",run.cwd,"approvalPolicy","never","sandbox","read-only")));
                     } else if (event.path("id").asInt(-1) == 2 && event.has("result")) {
                         run.threadId = event.path("result").path("thread").path("id").asText();
                         if (run.threadId.isBlank()) throw new IOException("대화를 생성하지 못했습니다.");
+                        persist();
+                        if (run.status.equals("FAILED") || run.status.equals("UNKNOWN")) return;
+                        run.turnSent = true;
                         send(writer, Map.of("id",3,"method","turn/start","params",Map.of("threadId",run.threadId,"input",List.of(Map.of("type","text","text",prompt)))));
                     } else if (event.path("id").asInt(-1) == 3 && event.has("result")) {
-                        if (!run.status.equals("FAILED")) run.status = "RUNNING";
+                        if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) run.status = "RUNNING";
                     } else if (event.path("method").asText().equals("item/agentMessage/delta")) {
                         run.append(event.path("params").path("delta").asText(""));
                     } else if (event.path("method").asText().equals("turn/completed")) {
                         String status = event.path("params").path("turn").path("status").asText();
-                        if (run.status.equals("FAILED")) return;
+                        if (run.status.equals("FAILED") || run.status.equals("UNKNOWN")) return;
                         if (status.equals("completed")) run.status = "COMPLETED";
                         else { run.status = "FAILED"; run.error = "Codex 실행이 완료되지 않았습니다: " + status; }
                         return;
@@ -87,11 +108,21 @@ public class CodexRunController {
                         send(writer, Map.of("id",event.get("id"),"error",Map.of("code",-32000,"message","이 실행에서는 승인 또는 추가 입력을 지원하지 않습니다.")));
                     }
                 }
-                if (!run.status.equals("FAILED")) { run.status = "FAILED"; run.error = "Codex 연결이 완료 전에 종료됐습니다."; }
+                if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) { run.status = run.turnSent ? "UNKNOWN" : "FAILED"; run.error = "Codex 연결이 완료 전에 종료됐습니다. 대화에서 결과를 확인하세요."; }
             }
         } catch (Exception e) {
-            if (!run.status.equals("FAILED")) { run.status = "FAILED"; run.error = "Codex 실행을 시작하거나 완료하지 못했습니다."; }
-        } finally { deadline.cancel(false); if (run.process != null) run.process.destroyForcibly(); }
+            if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) { run.status = run.turnSent ? "UNKNOWN" : "FAILED"; run.error = run.turnSent ? "실행 결과를 확인하지 못했습니다. Codex 대화를 확인하세요." : "Codex 실행을 시작하지 못했습니다."; }
+        } finally {
+            deadline.cancel(false); if (run.process != null) run.process.destroyForcibly();
+            try { persist(); } catch (IOException e) { run.error = "실행 결과를 디스크에 저장하지 못했습니다. 현재 화면에서 결과를 확인하세요."; }
+        }
+    }
+    private synchronized void persist() throws IOException {
+        Files.createDirectories(file.getParent());
+        Map<String, RunView> snapshot = new HashMap<>(); runs.forEach((id, run) -> snapshot.put(id, run.view()));
+        Path temp = Files.createTempFile(file.getParent(), "runs-", ".tmp");
+        try { mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), snapshot); Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
+        finally { Files.deleteIfExists(temp); }
     }
     private void send(BufferedWriter writer, Object value) throws IOException { writer.write(mapper.writeValueAsString(value)); writer.newLine(); writer.flush(); }
     @PreDestroy void shutdown() { runs.values().forEach(run -> { if (run.process != null) run.process.destroyForcibly(); }); workers.shutdownNow(); timer.shutdownNow(); }
