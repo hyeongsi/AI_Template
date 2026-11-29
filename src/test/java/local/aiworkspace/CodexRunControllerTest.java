@@ -49,7 +49,7 @@ class CodexRunControllerTest {
         try {
             assertEquals("UNKNOWN", runner.status(task.id()).status());
             assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "read-only")));
-            assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("재전송")));
+            assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("재전송", null)));
         } finally { runner.shutdown(); }
     }
     @Test void followupUsesExistingConversationAndKeepsPriorRun() throws Exception {
@@ -63,7 +63,7 @@ class CodexRunControllerTest {
         when(codex.sandboxReadiness()).thenReturn(mapper.readTree("{\"status\":\"ready\"}"));
         var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
         try {
-            var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이어서 질문"));
+            var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이어서 질문", null));
             assertEquals("thread-id", next.threadId());
             assertEquals("이어서 질문", next.prompt());
             assertEquals("workspace-write", next.mode());
@@ -76,6 +76,23 @@ class CodexRunControllerTest {
         assertTrue(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"fileChange\",\"status\":\"failed\"}}}")));
         assertFalse(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"agentMessage\",\"status\":\"failed\"}}}")));
         assertFalse(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"fileChange\",\"status\":\"failed\"}}}")));
+    }
+    @Test void followupCanSelectOlderConversationButNotAnotherTasksThread() throws Exception {
+        var mapper = new ObjectMapper();
+        var tasks = new TaskController(mapper, directory.toString());
+        var task = tasks.create(new TaskController.Task(null, "요청", "01", "본문", null, null, null, null));
+        var old = new CodexRunController.RunView("COMPLETED", "older-thread", "이전 답변", null, directory.toString(), "old-run", null, "이전 질문", "read-only", 0);
+        var newer = new CodexRunController.RunView("COMPLETED", "newer-thread", "새 답변", null, directory.toString(), "new-run", null, "새 질문", "read-only", 0);
+        mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(old, newer)));
+        var codex = mock(CodexController.class);
+        when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
+        var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
+        try {
+            assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("질문", "unknown-thread")));
+            var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이전 대화에 질문", "older-thread"));
+            assertEquals("older-thread", next.threadId());
+            assertEquals(3, runner.history(task.id()).size());
+        } finally { runner.shutdown(); }
     }
     @Test void refusesWorkspaceExecutionWhenWindowsSandboxNeedsSetup() throws Exception {
         if (!System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win")) return;
