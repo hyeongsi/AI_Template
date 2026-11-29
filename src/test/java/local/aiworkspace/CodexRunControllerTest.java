@@ -46,6 +46,24 @@ class CodexRunControllerTest {
         try {
             assertEquals("UNKNOWN", runner.status(task.id()).status());
             assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false)));
+            assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("재전송")));
+        } finally { runner.shutdown(); }
+    }
+    @Test void followupUsesExistingConversationAndKeepsPriorRun() throws Exception {
+        var mapper = new ObjectMapper();
+        var tasks = new TaskController(mapper, directory.toString());
+        var task = tasks.create(new TaskController.Task(null, "요청", "01", "첫 질문", null, null, null, null));
+        var previous = new CodexRunController.RunView("COMPLETED", "thread-id", "첫 응답", null, directory.toString(), "run-id", "2026-01-01T00:00:00Z", "첫 질문");
+        mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(previous)));
+        var codex = mock(CodexController.class);
+        when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
+        var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
+        try {
+            var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이어서 질문"));
+            assertEquals("thread-id", next.threadId());
+            assertEquals("이어서 질문", next.prompt());
+            assertEquals(2, runner.history(task.id()).size());
+            assertEquals("첫 응답", runner.history(task.id()).get(1).output());
         } finally { runner.shutdown(); }
     }
 }

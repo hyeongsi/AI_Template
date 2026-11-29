@@ -19,6 +19,7 @@ import java.util.concurrent.*;
 @RequestMapping("/api/tasks/{taskId}/run")
 public class CodexRunController {
     public record RunRequest(String cwd, boolean acknowledgeUncertain) {}
+    public record FollowupRequest(String prompt) {}
     public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt) {}
     private static class Run {
         volatile String status = "STARTING", threadId, error;
@@ -26,7 +27,7 @@ public class CodexRunController {
         volatile boolean turnSent;
         final String cwd, runId, startedAt, prompt;
         final StringBuilder output = new StringBuilder();
-        Run(String cwd, String prompt) { this.cwd = cwd; this.prompt = prompt; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
+        Run(String cwd, String prompt, String threadId) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
         Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); if (view.output() != null) this.output.append(view.output()); }
         synchronized void append(String value) { int remaining = 100_000 - output.length(); if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
         synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt); }
@@ -70,12 +71,23 @@ public class CodexRunController {
         Run old = runs.get(taskId);
         if (old != null && (old.status.equals("STARTING") || old.status.equals("RUNNING"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 실행 중인 작업입니다.");
         if (old != null && old.status.equals("UNKNOWN") && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행의 결과를 확인한 후 재실행을 선택하세요.");
-        var run = new Run(cwd.toString(), task.prompt());
+        var run = new Run(cwd.toString(), task.prompt(), null);
+        return queue(taskId, old, run);
+    }
+    @PostMapping("/followup") public synchronized RunView followup(@PathVariable String taskId, @RequestBody FollowupRequest input) {
+        tasks.requireTask(taskId);
+        if (input.prompt() == null || input.prompt().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "메시지를 입력하세요.");
+        Run old = runs.get(taskId);
+        if (old == null || !("COMPLETED".equals(old.status) || "FAILED".equals(old.status)) || old.threadId == null || old.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과가 확인된 대화에서만 이어서 보낼 수 있습니다.");
+        if (old.process != null && old.process.isAlive()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행이 정리 중입니다. 잠시 후 다시 시도하세요.");
+        return queue(taskId, old, new Run(old.cwd, input.prompt(), old.threadId));
+    }
+    private RunView queue(String taskId, Run old, Run run) {
         var records = history.computeIfAbsent(taskId, id -> new ArrayList<>());
         records.add(run);
         runs.put(taskId, run);
         try { persist(); } catch (IOException e) { records.remove(records.size() - 1); if (records.isEmpty()) history.remove(taskId); if (old == null) runs.remove(taskId); else runs.put(taskId, old); throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "실행 상태를 저장하지 못했습니다."); }
-        workers.submit(() -> execute(run, task.prompt()));
+        workers.submit(() -> execute(run, run.prompt));
         return run.view();
     }
     @GetMapping public RunView status(@PathVariable String taskId) {
@@ -104,7 +116,8 @@ public class CodexRunController {
                     if (event.has("id") && event.has("error")) { if (event.path("id").asInt(-1) == 3) run.turnSent = false; throw new IOException(event.path("error").path("message").asText("Codex 요청 실패")); }
                     if (event.path("id").asInt(-1) == 1 && event.has("result")) {
                         send(writer, Map.of("method","initialized"));
-                        send(writer, Map.of("id",2,"method","thread/start","params",Map.of("cwd",run.cwd,"approvalPolicy","never","sandbox","read-only")));
+                        if (run.threadId == null) send(writer, Map.of("id",2,"method","thread/start","params",Map.of("cwd",run.cwd,"approvalPolicy","never","sandbox","read-only")));
+                        else send(writer, Map.of("id",2,"method","thread/resume","params",Map.of("threadId",run.threadId,"excludeTurns",true,"approvalPolicy","never","sandbox","read-only")));
                     } else if (event.path("id").asInt(-1) == 2 && event.has("result")) {
                         run.threadId = event.path("result").path("thread").path("id").asText();
                         if (run.threadId.isBlank()) throw new IOException("대화를 생성하지 못했습니다.");
@@ -129,7 +142,10 @@ public class CodexRunController {
                 if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) { run.status = run.turnSent ? "UNKNOWN" : "FAILED"; run.error = "Codex 연결이 완료 전에 종료됐습니다. 대화에서 결과를 확인하세요."; }
             }
         } catch (Exception e) {
-            if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) { run.status = run.turnSent ? "UNKNOWN" : "FAILED"; run.error = run.turnSent ? "실행 결과를 확인하지 못했습니다. Codex 대화를 확인하세요." : "Codex 실행을 시작하지 못했습니다."; }
+            if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) {
+                run.status = run.turnSent ? "UNKNOWN" : "FAILED";
+                run.error = run.turnSent ? "실행 결과를 확인하지 못했습니다. Codex 대화를 확인하세요." : e.getMessage() != null && e.getMessage().contains("already has an active writer") ? "다른 Codex 프로세스가 이 대화를 사용 중입니다. 대화를 사용할 수 있게 된 후 다시 시도하세요." : "Codex 실행을 시작하지 못했습니다.";
+            }
         } finally {
             deadline.cancel(false); if (run.process != null) run.process.destroyForcibly();
             try { persist(); } catch (IOException e) { run.error = "실행 결과를 디스크에 저장하지 못했습니다. 현재 화면에서 결과를 확인하세요."; }
