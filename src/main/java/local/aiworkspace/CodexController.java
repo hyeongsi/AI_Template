@@ -20,6 +20,10 @@ public class CodexController {
     @GetMapping("/threads") public JsonNode threads() {
         return call("thread/list", Map.of("limit", 50, "modelProviders", List.of(), "sourceKinds", List.of("cli", "vscode", "appServer", "exec", "unknown")));
     }
+    @GetMapping("/sandbox-readiness") public JsonNode sandboxReadiness() {
+        if (!System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return mapper.createObjectNode().put("status", "notRequired");
+        return call("windowsSandbox/readiness", Map.of());
+    }
     public record ChatMessage(String role, String text) {}
     public record History(List<ChatMessage> messages, boolean hasMore) {}
     public record Availability(String status, String message) {}

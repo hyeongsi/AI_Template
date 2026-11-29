@@ -15,6 +15,7 @@ class CodexRunControllerTest {
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "내용", null, null, null, null));
         var codex = mock(CodexController.class);
         when(codex.findCodex()).thenReturn(directory.resolve("not-a-codex-executable").toString());
+        when(codex.sandboxReadiness()).thenReturn(new ObjectMapper().readTree("{\"status\":\"ready\"}"));
         var runner = new CodexRunController(new ObjectMapper(), tasks, codex, directory.toString());
         try {
             assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest("not-an-absolute-path", false, "read-only")));
@@ -59,6 +60,7 @@ class CodexRunControllerTest {
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(previous)));
         var codex = mock(CodexController.class);
         when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
+        when(codex.sandboxReadiness()).thenReturn(mapper.readTree("{\"status\":\"ready\"}"));
         var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
         try {
             var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이어서 질문"));
@@ -74,5 +76,18 @@ class CodexRunControllerTest {
         assertTrue(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"fileChange\",\"status\":\"failed\"}}}")));
         assertFalse(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"agentMessage\",\"status\":\"failed\"}}}")));
         assertFalse(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"fileChange\",\"status\":\"failed\"}}}")));
+    }
+    @Test void refusesWorkspaceExecutionWhenWindowsSandboxNeedsSetup() throws Exception {
+        if (!System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win")) return;
+        var mapper = new ObjectMapper();
+        var tasks = new TaskController(mapper, directory.toString());
+        var task = tasks.create(new TaskController.Task(null, "요청", "01", "내용", null, null, null, null));
+        var codex = mock(CodexController.class);
+        when(codex.sandboxReadiness()).thenReturn(mapper.readTree("{\"status\":\"updateRequired\"}"));
+        var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
+        try {
+            assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "workspace-write")));
+            assertTrue(runner.history(task.id()).isEmpty());
+        } finally { runner.shutdown(); }
     }
 }

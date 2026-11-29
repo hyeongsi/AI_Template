@@ -68,6 +68,7 @@ public class CodexRunController {
         if (request.cwd() == null || request.cwd().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "작업 폴더를 입력하세요.");
         String mode = request.mode() == null ? "read-only" : request.mode();
         if (!Set.of("read-only", "workspace-write").contains(mode)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 작업 권한입니다.");
+        requireSandboxReady(mode);
         Path cwd;
         try { cwd = Path.of(request.cwd()); if (!cwd.isAbsolute() || !Files.isDirectory(cwd)) throw new IllegalArgumentException(); cwd = cwd.toRealPath(); }
         catch (Exception e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "존재하는 절대 폴더 경로를 입력하세요."); }
@@ -83,7 +84,13 @@ public class CodexRunController {
         Run old = runs.get(taskId);
         if (old == null || !("COMPLETED".equals(old.status) || "FAILED".equals(old.status)) || old.threadId == null || old.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과가 확인된 대화에서만 이어서 보낼 수 있습니다.");
         if (old.process != null && old.process.isAlive()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행이 정리 중입니다. 잠시 후 다시 시도하세요.");
+        requireSandboxReady(old.mode);
         return queue(taskId, old, new Run(old.cwd, input.prompt(), old.threadId, old.mode));
+    }
+    private void requireSandboxReady(String mode) {
+        if (!mode.equals("workspace-write") || !System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return;
+        JsonNode readiness = codex.sandboxReadiness();
+        if (!"ready".equals(readiness.path("status").asText())) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Windows 샌드박스 설정이 준비되지 않았습니다.");
     }
     private RunView queue(String taskId, Run old, Run run) {
         var records = history.computeIfAbsent(taskId, id -> new ArrayList<>());
