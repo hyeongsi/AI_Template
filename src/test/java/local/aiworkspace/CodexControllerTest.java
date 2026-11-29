@@ -1,0 +1,22 @@
+package local.aiworkspace;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class CodexControllerTest {
+    @Test void keepsUserAndAssistantMessagesInChronologicalOrder() throws Exception {
+        var data = new ObjectMapper().readTree("""
+          {"nextCursor":"older","data":[
+            {"items":[{"type":"agentMessage","text":"두 번째 응답"}]},
+            {"items":[{"type":"userMessage","content":[{"type":"text","text":"첫 질문"}]},{"type":"commandExecution","aggregatedOutput":"숨김"},{"type":"agentMessage","text":"첫 응답"}]}
+          ]}
+          """);
+        var history = CodexController.extractMessages(data);
+        assertTrue(history.hasMore());
+        assertEquals(3, history.messages().size());
+        assertEquals("첫 질문", history.messages().get(0).text());
+        assertEquals("첫 응답", history.messages().get(1).text());
+        assertEquals("두 번째 응답", history.messages().get(2).text());
+    }
+}
