@@ -20,7 +20,8 @@ import java.util.concurrent.*;
 public class CodexRunController {
     public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode) {}
     public record FollowupRequest(String prompt, String threadId) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError) {}
+    public record Activity(String id, String type, String status) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities) {}
     private static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
         volatile Process process;
@@ -30,10 +31,12 @@ public class CodexRunController {
         volatile int failedTools;
         final String cwd, runId, startedAt, prompt, mode;
         final StringBuilder output = new StringBuilder();
+        final LinkedHashMap<String, Activity> activities = new LinkedHashMap<>();
         Run(String cwd, String prompt, String threadId, String mode) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); if (view.output() != null) this.output.append(view.output()); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
         synchronized void append(String value) { int remaining = 100_000 - output.length(); if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError); }
+        synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) activities.put(activity.id(), activity); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values())); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -109,7 +112,7 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of()) : run.view();
     }
     @PostMapping("/interrupt") public synchronized RunView interrupt(@PathVariable String taskId) {
         tasks.requireTask(taskId);
@@ -163,8 +166,9 @@ public class CodexRunController {
                         if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) run.status = "RUNNING";
                     } else if (event.path("method").asText().equals("item/agentMessage/delta")) {
                         run.append(event.path("params").path("delta").asText(""));
-                    } else if (isFailedToolEvent(event)) {
-                        run.failedTools++;
+                    } else if (activityFrom(event) != null) {
+                        run.activity(activityFrom(event));
+                        if (isFailedToolEvent(event)) run.failedTools++;
                     } else if (event.path("method").asText().equals("turn/completed")) {
                         String status = event.path("params").path("turn").path("status").asText();
                         if (run.status.equals("FAILED") || run.status.equals("UNKNOWN")) return;
@@ -191,6 +195,15 @@ public class CodexRunController {
     static boolean isFailedToolEvent(JsonNode event) {
         JsonNode item = event.path("params").path("item");
         return event.path("method").asText().equals("item/completed") && item.path("status").asText().equals("failed") && Set.of("commandExecution", "fileChange", "mcpToolCall").contains(item.path("type").asText());
+    }
+    static Activity activityFrom(JsonNode event) {
+        String method = event.path("method").asText();
+        if (!method.equals("item/started") && !method.equals("item/completed")) return null;
+        JsonNode item = event.path("params").path("item");
+        String id = item.path("id").asText(), type = item.path("type").asText();
+        if (id.isBlank() || !Set.of("commandExecution", "fileChange", "mcpToolCall", "webSearch").contains(type)) return null;
+        String status = method.equals("item/started") ? "running" : item.path("status").asText("completed");
+        return new Activity(id, type, status);
     }
     private synchronized void persist() throws IOException {
         Files.createDirectories(file.getParent());

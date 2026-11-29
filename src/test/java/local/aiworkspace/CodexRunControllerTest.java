@@ -43,7 +43,7 @@ class CodexRunControllerTest {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "내용", null, null, null, null));
-        var running = new CodexRunController.RunView("RUNNING", "thread", "partial", null, directory.toString(), null, null, null, null, 0, false, null);
+        var running = new CodexRunController.RunView("RUNNING", "thread", "partial", null, directory.toString(), null, null, null, null, 0, false, null, null);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), running));
         var runner = new CodexRunController(mapper, tasks, mock(CodexController.class), directory.toString());
         try {
@@ -56,7 +56,7 @@ class CodexRunControllerTest {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "첫 질문", null, null, null, null));
-        var previous = new CodexRunController.RunView("COMPLETED", "thread-id", "첫 응답", null, directory.toString(), "run-id", "2026-01-01T00:00:00Z", "첫 질문", "workspace-write", 0, false, null);
+        var previous = new CodexRunController.RunView("COMPLETED", "thread-id", "첫 응답", null, directory.toString(), "run-id", "2026-01-01T00:00:00Z", "첫 질문", "workspace-write", 0, false, null, null);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(previous)));
         var codex = mock(CodexController.class);
         when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
@@ -77,12 +77,20 @@ class CodexRunControllerTest {
         assertFalse(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"agentMessage\",\"status\":\"failed\"}}}")));
         assertFalse(CodexRunController.isFailedToolEvent(mapper.readTree("{\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"fileChange\",\"status\":\"failed\"}}}")));
     }
+    @Test void capturesToolProgressWithoutCommandContents() throws Exception {
+        var mapper = new ObjectMapper();
+        var started = mapper.readTree("{\"method\":\"item/started\",\"params\":{\"item\":{\"id\":\"tool-1\",\"type\":\"commandExecution\",\"command\":\"private command\"}}}");
+        var completed = mapper.readTree("{\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"tool-1\",\"type\":\"commandExecution\",\"status\":\"failed\"}}}");
+        assertEquals(new CodexRunController.Activity("tool-1", "commandExecution", "running"), CodexRunController.activityFrom(started));
+        assertEquals(new CodexRunController.Activity("tool-1", "commandExecution", "failed"), CodexRunController.activityFrom(completed));
+        assertNull(CodexRunController.activityFrom(mapper.readTree("{\"method\":\"item/started\",\"params\":{\"item\":{\"id\":\"1\",\"type\":\"agentMessage\"}}}")));
+    }
     @Test void followupCanSelectOlderConversationButNotAnotherTasksThread() throws Exception {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "본문", null, null, null, null));
-        var old = new CodexRunController.RunView("INTERRUPTED", "older-thread", "이전 답변", null, directory.toString(), "old-run", null, "이전 질문", "read-only", 0, false, null);
-        var newer = new CodexRunController.RunView("COMPLETED", "newer-thread", "새 답변", null, directory.toString(), "new-run", null, "새 질문", "read-only", 0, false, null);
+        var old = new CodexRunController.RunView("INTERRUPTED", "older-thread", "이전 답변", null, directory.toString(), "old-run", null, "이전 질문", "read-only", 0, false, null, null);
+        var newer = new CodexRunController.RunView("COMPLETED", "newer-thread", "새 답변", null, directory.toString(), "new-run", null, "새 질문", "read-only", 0, false, null, null);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(old, newer)));
         var codex = mock(CodexController.class);
         when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
