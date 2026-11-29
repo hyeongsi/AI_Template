@@ -75,7 +75,7 @@ public class CodexController {
             executor.shutdownNow();
         }
     }
-    private String findCodex() throws IOException, InterruptedException {
+    String findCodex() throws IOException, InterruptedException {
         if (!System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return "codex";
         Process where = new ProcessBuilder("where.exe", "codex").redirectError(ProcessBuilder.Redirect.DISCARD).start();
         List<String> paths;

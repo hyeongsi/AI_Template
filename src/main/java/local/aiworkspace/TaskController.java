@@ -26,6 +26,9 @@ public class TaskController {
         tasks = Files.exists(file) ? new ArrayList<>(mapper.readValue(file.toFile(), new TypeReference<List<Task>>() {})) : new ArrayList<>();
     }
     @GetMapping public synchronized List<Task> list() { var copy = new ArrayList<>(tasks); Collections.reverse(copy); return copy; }
+    synchronized Task requireTask(String id) {
+        return tasks.stream().filter(task -> task.id().equals(id)).findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "작업을 찾을 수 없습니다."));
+    }
     @PostMapping public synchronized Task create(@RequestBody Task input) throws IOException {
         if (input.title() == null || input.title().isBlank() || input.prompt() == null || input.prompt().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "제목과 요청문을 입력하세요.");
         var task = new Task(UUID.randomUUID().toString(), input.title().trim(), input.templateId(), input.prompt(), "DRAFT", Instant.now().toString(), null, null);
