@@ -43,7 +43,7 @@ class CodexRunControllerTest {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "내용", null, null, null, null));
-        var running = new CodexRunController.RunView("RUNNING", "thread", "partial", null, directory.toString(), null, null, null, null, 0);
+        var running = new CodexRunController.RunView("RUNNING", "thread", "partial", null, directory.toString(), null, null, null, null, 0, false, null);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), running));
         var runner = new CodexRunController(mapper, tasks, mock(CodexController.class), directory.toString());
         try {
@@ -56,7 +56,7 @@ class CodexRunControllerTest {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "첫 질문", null, null, null, null));
-        var previous = new CodexRunController.RunView("COMPLETED", "thread-id", "첫 응답", null, directory.toString(), "run-id", "2026-01-01T00:00:00Z", "첫 질문", "workspace-write", 0);
+        var previous = new CodexRunController.RunView("COMPLETED", "thread-id", "첫 응답", null, directory.toString(), "run-id", "2026-01-01T00:00:00Z", "첫 질문", "workspace-write", 0, false, null);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(previous)));
         var codex = mock(CodexController.class);
         when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
@@ -81,14 +81,15 @@ class CodexRunControllerTest {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "본문", null, null, null, null));
-        var old = new CodexRunController.RunView("COMPLETED", "older-thread", "이전 답변", null, directory.toString(), "old-run", null, "이전 질문", "read-only", 0);
-        var newer = new CodexRunController.RunView("COMPLETED", "newer-thread", "새 답변", null, directory.toString(), "new-run", null, "새 질문", "read-only", 0);
+        var old = new CodexRunController.RunView("INTERRUPTED", "older-thread", "이전 답변", null, directory.toString(), "old-run", null, "이전 질문", "read-only", 0, false, null);
+        var newer = new CodexRunController.RunView("COMPLETED", "newer-thread", "새 답변", null, directory.toString(), "new-run", null, "새 질문", "read-only", 0, false, null);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(old, newer)));
         var codex = mock(CodexController.class);
         when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
         var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
         try {
             assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("질문", "unknown-thread")));
+            assertThrows(ResponseStatusException.class, () -> runner.interrupt(task.id()));
             var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이전 대화에 질문", "older-thread"));
             assertEquals("older-thread", next.threadId());
             assertEquals(3, runner.history(task.id()).size());

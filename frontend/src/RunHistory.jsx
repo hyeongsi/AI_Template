@@ -1,6 +1,6 @@
 import React, {useEffect, useState} from 'react';
 
-const labels = {STARTING:'대화 준비 중', RUNNING:'실행 중', COMPLETED:'응답 완료', FAILED:'실패 또는 중단', UNKNOWN:'결과 확인 필요'};
+const labels = {STARTING:'대화 준비 중', RUNNING:'실행 중', COMPLETED:'응답 완료', INTERRUPTED:'중지됨', FAILED:'실패', UNKNOWN:'결과 확인 필요'};
 export default function RunHistory({taskId, status}) {
   const [records, setRecords] = useState([]);
   const [error, setError] = useState('');

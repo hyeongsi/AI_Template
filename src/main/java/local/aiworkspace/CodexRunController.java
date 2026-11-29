@@ -20,18 +20,20 @@ import java.util.concurrent.*;
 public class CodexRunController {
     public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode) {}
     public record FollowupRequest(String prompt, String threadId) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError) {}
     private static class Run {
-        volatile String status = "STARTING", threadId, error;
+        volatile String status = "STARTING", threadId, turnId, error, interruptError;
         volatile Process process;
+        volatile BufferedWriter writer;
         volatile boolean turnSent;
+        volatile boolean interruptRequested;
         volatile int failedTools;
         final String cwd, runId, startedAt, prompt, mode;
         final StringBuilder output = new StringBuilder();
         Run(String cwd, String prompt, String threadId, String mode) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
         Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); if (view.output() != null) this.output.append(view.output()); }
         synchronized void append(String value) { int remaining = 100_000 - output.length(); if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -87,7 +89,7 @@ public class CodexRunController {
         String threadId = input.threadId() == null ? (latest == null ? null : latest.threadId) : input.threadId();
         Run selected = null;
         for (Run candidate : history.getOrDefault(taskId, List.of())) if (threadId != null && threadId.equals(candidate.threadId)) selected = candidate;
-        if (selected == null || !("COMPLETED".equals(selected.status) || "FAILED".equals(selected.status)) || selected.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과가 확인된 대화에서만 이어서 보낼 수 있습니다.");
+        if (selected == null || !("COMPLETED".equals(selected.status) || "FAILED".equals(selected.status) || "INTERRUPTED".equals(selected.status)) || selected.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과가 확인된 대화에서만 이어서 보낼 수 있습니다.");
         requireSandboxReady(selected.mode);
         return queue(taskId, latest, new Run(selected.cwd, input.prompt(), selected.threadId, selected.mode));
     }
@@ -107,7 +109,18 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null) : run.view();
+    }
+    @PostMapping("/interrupt") public synchronized RunView interrupt(@PathVariable String taskId) {
+        tasks.requireTask(taskId);
+        Run run = runs.get(taskId);
+        BufferedWriter writer = run == null ? null : run.writer;
+        if (run == null || !"RUNNING".equals(run.status) || writer == null || run.turnId == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "중지할 수 있는 실행이 없습니다.");
+        if (run.interruptRequested) return run.view();
+        run.interruptRequested = true; run.interruptError = null;
+        try { send(writer, Map.of("id", 4, "method", "turn/interrupt", "params", Map.of("threadId",run.threadId,"turnId",run.turnId))); }
+        catch (IOException e) { run.interruptError = "중지 요청이 전달됐는지 확인할 수 없습니다. 현재 실행 상태를 확인하세요."; }
+        return run.view();
     }
     @GetMapping("/history") public synchronized List<RunView> history(@PathVariable String taskId) {
         tasks.requireTask(taskId);
@@ -124,10 +137,15 @@ public class CodexRunController {
             if (run.status.equals("FAILED")) return;
             try (var writer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
                  var reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                run.writer = writer;
                 send(writer, Map.of("id",1,"method","initialize","params",Map.of("clientInfo",Map.of("name","ai_workspace","title","AI Workspace","version","0.1.0"))));
                 for (String line; (line = reader.readLine()) != null;) {
                     JsonNode event = mapper.readTree(line);
-                    if (event.has("id") && event.has("error")) { if (event.path("id").asInt(-1) == 3) run.turnSent = false; throw new IOException(event.path("error").path("message").asText("Codex 요청 실패")); }
+                    if (event.has("id") && event.has("error")) {
+                        if (event.path("id").asInt(-1) == 4) { run.interruptRequested = false; run.interruptError = "중지 요청을 처리하지 못했습니다. 실행 상태를 확인하세요."; continue; }
+                        if (event.path("id").asInt(-1) == 3) run.turnSent = false;
+                        throw new IOException(event.path("error").path("message").asText("Codex 요청 실패"));
+                    }
                     if (event.path("id").asInt(-1) == 1 && event.has("result")) {
                         send(writer, Map.of("method","initialized"));
                         if (run.threadId == null) send(writer, Map.of("id",2,"method","thread/start","params",Map.of("cwd",run.cwd,"approvalPolicy","never","sandbox",run.mode)));
@@ -140,6 +158,8 @@ public class CodexRunController {
                         run.turnSent = true;
                         send(writer, Map.of("id",3,"method","turn/start","params",Map.of("threadId",run.threadId,"input",List.of(Map.of("type","text","text",prompt)))));
                     } else if (event.path("id").asInt(-1) == 3 && event.has("result")) {
+                        run.turnId = event.path("result").path("turn").path("id").asText(null);
+                        if (run.turnId == null || run.turnId.isBlank()) throw new IOException("실행 ID를 확인하지 못했습니다.");
                         if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) run.status = "RUNNING";
                     } else if (event.path("method").asText().equals("item/agentMessage/delta")) {
                         run.append(event.path("params").path("delta").asText(""));
@@ -149,6 +169,7 @@ public class CodexRunController {
                         String status = event.path("params").path("turn").path("status").asText();
                         if (run.status.equals("FAILED") || run.status.equals("UNKNOWN")) return;
                         if (status.equals("completed")) run.status = "COMPLETED";
+                        else if (status.equals("interrupted")) run.status = "INTERRUPTED";
                         else { run.status = "FAILED"; run.error = "Codex 실행이 완료되지 않았습니다: " + status; }
                         return;
                     } else if (event.has("id") && event.has("method")) {
@@ -163,7 +184,7 @@ public class CodexRunController {
                 run.error = run.turnSent ? "실행 결과를 확인하지 못했습니다. Codex 대화를 확인하세요." : e.getMessage() != null && e.getMessage().contains("already has an active writer") ? "다른 Codex 프로세스가 이 대화를 사용 중입니다. 대화를 사용할 수 있게 된 후 다시 시도하세요." : "Codex 실행을 시작하지 못했습니다.";
             }
         } finally {
-            deadline.cancel(false); if (run.process != null) run.process.destroyForcibly();
+            run.writer = null; deadline.cancel(false); if (run.process != null) run.process.destroyForcibly();
             try { persist(); } catch (IOException e) { run.error = "실행 결과를 디스크에 저장하지 못했습니다. 현재 화면에서 결과를 확인하세요."; }
         }
     }
@@ -178,6 +199,6 @@ public class CodexRunController {
         try { mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), snapshot); Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
         finally { Files.deleteIfExists(temp); }
     }
-    private void send(BufferedWriter writer, Object value) throws IOException { writer.write(mapper.writeValueAsString(value)); writer.newLine(); writer.flush(); }
+    private void send(BufferedWriter writer, Object value) throws IOException { synchronized (writer) { writer.write(mapper.writeValueAsString(value)); writer.newLine(); writer.flush(); } }
     @PreDestroy void shutdown() { runs.values().forEach(run -> { if (run.process != null) run.process.destroyForcibly(); }); workers.shutdownNow(); timer.shutdownNow(); }
 }
