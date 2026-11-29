@@ -22,3 +22,5 @@ Codex 저장소에는 하나의 대화를 두 app-server가 동시에 쓰지 못
 같은 날 별도의 격리된 폴더에서 `workspace-write` 모드로 파일 생성을 시험했다. Codex 도구가 `app runtime provisioning service is unavailable; refusing helper fallback` 오류를 반환했고 파일은 생성되지 않았다. Codex 샌드박스 서비스는 실행 중이며 버전이 붙은 Primary Runtime 패키지들이 설치되어 있지만, `RegisteredCore` 레지스트리 키는 발견되지 않았다. [유사한 오류에 대한 공식 저장소의 사용자 보고](https://github.com/openai/codex/issues/63716)가 있으나 이 환경에서 등록 누락이 원인이라는 증거는 아직 없다. 설정 변경이나 보안 경계 우회 없이 추가 진단이 필요하다.
 
 공식 `windowsSandbox/readiness` 검사에서는 `updateRequired`가 반환됐다. [공식 app-server 문서](https://developers.openai.com/codex/app-server/)는 준비 상태 확인 후 설정 시작을 설명한다. 이 앱은 설정을 자동 시작하거나 운영체제 설정을 변경하지 않는다. Windows에서 상태가 `ready`가 아니면 작업 폴더 수정 실행과 해당 대화의 후속 실행을 서버에서 차단한다. 읽기 전용 모드는 이 검사로 차단하지 않는다.
+
+2026-11-30 사용자 승인 후 공식 `windowsSandbox/setupStart`의 `elevated` 모드를 실행했다. 시작 요청은 수락됐으나 완료 이벤트는 `success: false`, `app runtime provisioning service is unavailable; refusing helper fallback`을 반환했다. 이후 준비 상태는 여전히 `updateRequired`이며 `CodexSandboxService.OpenAI.Codex` 서비스는 실행 중이었다. 이 결과만으로 서비스 연결 실패의 정확한 원인을 단정할 수 없다. 앱에서 쓰기 실행은 차단된 상태로 유지한다.
