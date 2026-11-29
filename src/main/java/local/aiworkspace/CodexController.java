@@ -22,6 +22,22 @@ public class CodexController {
     }
     public record ChatMessage(String role, String text) {}
     public record History(List<ChatMessage> messages, boolean hasMore) {}
+    public record Availability(String status, String message) {}
+
+    @PostMapping("/threads/{id}/availability") public Availability availability(@PathVariable String id) {
+        try { UUID.fromString(id); } catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 ID가 올바르지 않습니다."); }
+        try {
+            call("thread/resume", Map.of("threadId", id, "excludeTurns", true));
+            return new Availability("available_at_check", "확인 시점에 재개할 수 있었습니다. 실행 전 다시 확인해야 합니다.");
+        } catch (ResponseStatusException e) {
+            if (e.getCause() instanceof RpcFailure failure && failure.isWriterConflict()) return new Availability("in_use", "이 대화는 다른 Codex 프로세스에서 열려 있어 직접 실행할 수 없습니다.");
+            return new Availability("unknown", "대화 재개 가능 여부를 확인하지 못했습니다. 잠시 후 다시 시도하세요.");
+        }
+    }
+    static class RpcFailure extends IOException {
+        RpcFailure(String message) { super(message); }
+        boolean isWriterConflict() { return getMessage() != null && getMessage().contains("already has an active writer"); }
+    }
 
     @GetMapping("/threads/{id}/messages") public History messages(@PathVariable String id) {
         try { UUID.fromString(id); } catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 ID가 올바르지 않습니다."); }
@@ -49,8 +65,11 @@ public class CodexController {
             Process running = process;
             Future<JsonNode> response = executor.submit(() -> query(running, method, params));
             return response.get(20, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Codex 요청을 처리하지 못했습니다.", e.getCause());
         } catch (Exception e) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Codex 대화를 불러오지 못했습니다. Codex 설치 및 로그인 상태를 확인하세요.");
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Codex 대화를 불러오지 못했습니다. Codex 설치 및 로그인 상태를 확인하세요.", e);
         } finally {
             if (process != null) process.destroyForcibly();
             executor.shutdownNow();
@@ -76,7 +95,7 @@ public class CodexController {
                     send(writer, Map.of("method", "initialized"));
                     send(writer, Map.of("id", 2, "method", method, "params", params));
                 } else if (message.path("id").asInt(-1) == 2) {
-                    if (message.has("error")) throw new IOException("Codex list failed");
+                    if (message.has("error")) throw new RpcFailure(message.path("error").path("message").asText());
                     return message.path("result");
                 }
             }

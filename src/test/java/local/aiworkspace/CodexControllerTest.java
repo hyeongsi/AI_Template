@@ -5,6 +5,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CodexControllerTest {
+    @Test void identifiesWriterConflictsWithoutMistakingOtherErrors() {
+        assertTrue(new CodexController.RpcFailure("thread 123 already has an active writer").isWriterConflict());
+        assertFalse(new CodexController.RpcFailure("network unavailable").isWriterConflict());
+    }
     @Test void keepsUserAndAssistantMessagesInChronologicalOrder() throws Exception {
         var data = new ObjectMapper().readTree("""
           {"nextCursor":"older","data":[
