@@ -24,15 +24,23 @@ class CodexRunControllerTest {
             var result = runner.status(task.id());
             assertEquals("FAILED", result.status());
             assertNotNull(result.error());
+            tasks.updateDraft(task.id(), new TaskController.DraftUpdate("변경", "새 요청"));
+            runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false));
+            deadline = System.nanoTime() + 3_000_000_000L;
+            while (runner.status(task.id()).status().equals("STARTING") && System.nanoTime() < deadline) Thread.sleep(10);
+            assertEquals(2, runner.history(task.id()).size());
+            assertEquals("새 요청", runner.history(task.id()).get(0).prompt());
+            assertEquals("내용", runner.history(task.id()).get(1).prompt());
+            while (!java.nio.file.Files.readString(directory.resolve("runs.json")).contains("새 요청") && System.nanoTime() < deadline) Thread.sleep(10);
         } finally { runner.shutdown(); }
         var reopened = new CodexRunController(new ObjectMapper(), tasks, codex, directory.toString());
-        try { assertEquals("FAILED", reopened.status(task.id()).status()); } finally { reopened.shutdown(); }
+        try { assertEquals(2, reopened.history(task.id()).size()); } finally { reopened.shutdown(); }
     }
     @Test void marksInterruptedExecutionUnknownAndRequiresAcknowledgement() throws Exception {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "내용", null, null, null, null));
-        var running = new CodexRunController.RunView("RUNNING", "thread", "partial", null, directory.toString());
+        var running = new CodexRunController.RunView("RUNNING", "thread", "partial", null, directory.toString(), null, null, null);
         mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), running));
         var runner = new CodexRunController(mapper, tasks, mock(CodexController.class), directory.toString());
         try {

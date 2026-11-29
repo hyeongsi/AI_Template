@@ -2,7 +2,6 @@ package local.aiworkspace;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.core.type.TypeReference;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -11,6 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -19,19 +19,20 @@ import java.util.concurrent.*;
 @RequestMapping("/api/tasks/{taskId}/run")
 public class CodexRunController {
     public record RunRequest(String cwd, boolean acknowledgeUncertain) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt) {}
     private static class Run {
         volatile String status = "STARTING", threadId, error;
         volatile Process process;
         volatile boolean turnSent;
-        final String cwd;
+        final String cwd, runId, startedAt, prompt;
         final StringBuilder output = new StringBuilder();
-        Run(String cwd) { this.cwd = cwd; }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); if (view.output() != null) this.output.append(view.output()); }
+        Run(String cwd, String prompt) { this.cwd = cwd; this.prompt = prompt; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); if (view.output() != null) this.output.append(view.output()); }
         synchronized void append(String value) { int remaining = 100_000 - output.length(); if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
+    private final Map<String, List<Run>> history = new HashMap<>();
     private final ExecutorService workers = Executors.newCachedThreadPool();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     private final ObjectMapper mapper;
@@ -41,12 +42,20 @@ public class CodexRunController {
     public CodexRunController(ObjectMapper mapper, TaskController tasks, CodexController codex, @Value("${workspace.data-dir:data}") String dataDir) throws IOException {
         this.mapper = mapper; this.tasks = tasks; this.codex = codex; this.file = Path.of(dataDir, "runs.json");
         if (Files.exists(file)) {
-            Map<String, RunView> saved = mapper.readValue(file.toFile(), new TypeReference<>() {});
-            saved.forEach((id, view) -> {
-                Run run = new Run(view);
-                if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.status = "UNKNOWN"; run.error = "서버가 실행 중 종료되어 결과를 확인해야 합니다. 재실행 전에 Codex 대화를 확인하세요."; }
-                runs.put(id, run);
-            });
+            JsonNode saved = mapper.readTree(file.toFile());
+            if (!saved.isObject()) throw new IOException("Invalid run history");
+            var entries = saved.fields();
+            while (entries.hasNext()) {
+                var entry = entries.next(); var records = new ArrayList<Run>();
+                var values = entry.getValue().isArray() ? entry.getValue() : mapper.createArrayNode().add(entry.getValue());
+                for (JsonNode value : values) {
+                    Run run = new Run(mapper.treeToValue(value, RunView.class));
+                    if (run.status == null) throw new IOException("Invalid run status");
+                    if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.status = "UNKNOWN"; run.error = "서버가 실행 중 종료되어 결과를 확인해야 합니다. 재실행 전에 Codex 대화를 확인하세요."; }
+                    records.add(run);
+                }
+                if (!records.isEmpty()) { history.put(entry.getKey(), records); runs.put(entry.getKey(), records.get(records.size() - 1)); }
+            }
             persist();
         }
     }
@@ -61,16 +70,25 @@ public class CodexRunController {
         Run old = runs.get(taskId);
         if (old != null && (old.status.equals("STARTING") || old.status.equals("RUNNING"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 실행 중인 작업입니다.");
         if (old != null && old.status.equals("UNKNOWN") && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행의 결과를 확인한 후 재실행을 선택하세요.");
-        var run = new Run(cwd.toString());
+        var run = new Run(cwd.toString(), task.prompt());
+        var records = history.computeIfAbsent(taskId, id -> new ArrayList<>());
+        records.add(run);
         runs.put(taskId, run);
-        try { persist(); } catch (IOException e) { if (old == null) runs.remove(taskId); else runs.put(taskId, old); throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "실행 상태를 저장하지 못했습니다."); }
+        try { persist(); } catch (IOException e) { records.remove(records.size() - 1); if (records.isEmpty()) history.remove(taskId); if (old == null) runs.remove(taskId); else runs.put(taskId, old); throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "실행 상태를 저장하지 못했습니다."); }
         workers.submit(() -> execute(run, task.prompt()));
         return run.view();
     }
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null) : run.view();
+    }
+    @GetMapping("/history") public synchronized List<RunView> history(@PathVariable String taskId) {
+        tasks.requireTask(taskId);
+        List<RunView> result = new ArrayList<>();
+        for (Run run : history.getOrDefault(taskId, List.of())) result.add(run.view());
+        Collections.reverse(result);
+        return result;
     }
     private void execute(Run run, String prompt) {
         ScheduledFuture<?> deadline = timer.schedule(() -> { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다. Codex 대화에서 결과를 확인하세요."; run.status = run.turnSent ? "UNKNOWN" : "FAILED"; if (run.process != null) run.process.destroyForcibly(); } }, 5, TimeUnit.MINUTES);
@@ -119,7 +137,7 @@ public class CodexRunController {
     }
     private synchronized void persist() throws IOException {
         Files.createDirectories(file.getParent());
-        Map<String, RunView> snapshot = new HashMap<>(); runs.forEach((id, run) -> snapshot.put(id, run.view()));
+        Map<String, List<RunView>> snapshot = new HashMap<>(); history.forEach((id, records) -> snapshot.put(id, records.stream().map(Run::view).toList()));
         Path temp = Files.createTempFile(file.getParent(), "runs-", ".tmp");
         try { mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), snapshot); Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
         finally { Files.deleteIfExists(temp); }

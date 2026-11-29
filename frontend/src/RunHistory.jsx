@@ -1,0 +1,13 @@
+import React, {useEffect, useState} from 'react';
+
+const labels = {STARTING:'대화 준비 중', RUNNING:'실행 중', COMPLETED:'응답 완료', FAILED:'실패 또는 중단', UNKNOWN:'결과 확인 필요'};
+export default function RunHistory({taskId, status}) {
+  const [records, setRecords] = useState([]);
+  const [error, setError] = useState('');
+  async function load() {
+    try { const response = await fetch('/api/tasks/' + encodeURIComponent(taskId) + '/run/history'); if (!response.ok) throw new Error(); setRecords(await response.json()); setError(''); }
+    catch { setError('실행 이력을 불러오지 못했습니다.'); }
+  }
+  useEffect(() => { load(); }, [taskId, status]);
+  return <div className="run-history"><div className="codex-heading"><h3>실행 이력</h3><button type="button" className="secondary" onClick={load}>새로고침</button></div>{error && <p className="codex-error" role="alert">{error}</p>}{!records.length && !error && <p className="muted">아직 실행 이력이 없습니다.</p>}{records.map(record => <details className="history-entry" key={record.runId}><summary><span>{record.startedAt ? new Date(record.startedAt).toLocaleString('ko-KR') : '이전 버전의 실행'}</span><span className="tag">{labels[record.status] || record.status}</span></summary><p className="muted">폴더: {record.cwd || '정보 없음'}</p><p className="muted">Codex 대화 ID: {record.threadId || '없음'}</p>{record.error && <p className="codex-error">{record.error}</p>}<h4>실행 당시 요청문</h4><pre className="task-prompt">{record.prompt || '이전 버전에서 저장된 요청문 정보가 없습니다.'}</pre><h4>응답</h4><pre className="task-prompt">{record.output || '저장된 응답이 없습니다.'}</pre></details>)}</div>;
+}
