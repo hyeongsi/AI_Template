@@ -1,0 +1,64 @@
+package local.aiworkspace;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
+import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+
+@RestController
+@RequestMapping("/api/templates")
+public class TemplateController {
+    private final ObjectMapper mapper;
+    private final Path file;
+    private final List<Template> templates;
+
+    public record Template(String id, String cat, String title, String when, String pattern,
+                           String env, String example, String prompt, String done) {}
+
+    public TemplateController(ObjectMapper mapper, @Value("${workspace.data-dir:data}") String dataDir) throws IOException {
+        this.mapper = mapper;
+        this.file = Path.of(dataDir, "templates.json");
+        var type = new TypeReference<List<Template>>() {};
+        if (Files.exists(file)) templates = new ArrayList<>(mapper.readValue(file.toFile(), type));
+        else try (var input = getClass().getResourceAsStream("/templates.json")) {
+            templates = new ArrayList<>(mapper.readValue(input, type));
+        }
+    }
+
+    @GetMapping public synchronized List<Template> list() { return List.copyOf(templates); }
+
+    @PostMapping public synchronized Template create(@RequestBody Template t) throws IOException {
+        validate(t);
+        var created = new Template(UUID.randomUUID().toString(), t.cat(), t.title(), t.when(), t.pattern(), t.env(), t.example(), t.prompt(), t.done());
+        var next = new ArrayList<>(templates);
+        next.add(created); save(next); templates.add(created); return created;
+    }
+
+    @PutMapping("/{id}") public synchronized Template update(@PathVariable String id, @RequestBody Template t) throws IOException {
+        validate(t);
+        for (int i = 0; i < templates.size(); i++) if (templates.get(i).id().equals(id)) {
+            var updated = new Template(id, t.cat(), t.title(), t.when(), t.pattern(), t.env(), t.example(), t.prompt(), t.done());
+            var next = new ArrayList<>(templates);
+            next.set(i, updated); save(next); templates.set(i, updated); return updated;
+        }
+        throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+
+    private void validate(Template t) {
+        if (t.title() == null || t.title().isBlank() || t.prompt() == null || t.prompt().isBlank())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "제목과 본문을 입력하세요.");
+    }
+    private void save(List<Template> next) throws IOException {
+        Files.createDirectories(file.getParent());
+        Path temp = Files.createTempFile(file.getParent(), "templates-", ".tmp");
+        try {
+            mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), next);
+            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(temp); }
+    }
+}
