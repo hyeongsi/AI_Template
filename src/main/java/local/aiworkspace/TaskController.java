@@ -16,6 +16,7 @@ import java.util.*;
 public class TaskController {
     public record Task(String id, String title, String templateId, String prompt, String status, String createdAt, String threadId, String threadTitle) {}
     public record ThreadSelection(String threadId, String threadTitle) {}
+    public record DraftUpdate(String title, String prompt) {}
     private final ObjectMapper mapper;
     private final Path file;
     private final List<Task> tasks;
@@ -38,6 +39,16 @@ public class TaskController {
             var original = tasks.get(i);
             if (!original.status().equals("DRAFT")) throw new ResponseStatusException(HttpStatus.CONFLICT, "실행 전 작업만 대화를 변경할 수 있습니다.");
             var updated = new Task(original.id(), original.title(), original.templateId(), original.prompt(), original.status(), original.createdAt(), selection.threadId(), selection.threadTitle().trim());
+            var next = new ArrayList<>(tasks); next.set(i, updated); save(next); tasks.set(i, updated); return updated;
+        }
+        throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+    }
+    @PutMapping("/{id}/draft") public synchronized Task updateDraft(@PathVariable String id, @RequestBody DraftUpdate input) throws IOException {
+        if (input.title() == null || input.title().isBlank() || input.prompt() == null || input.prompt().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "제목과 요청문을 입력하세요.");
+        for (int i = 0; i < tasks.size(); i++) if (tasks.get(i).id().equals(id)) {
+            var original = tasks.get(i);
+            if (!"DRAFT".equals(original.status())) throw new ResponseStatusException(HttpStatus.CONFLICT, "실행 전 작업만 편집할 수 있습니다.");
+            var updated = new Task(original.id(), input.title().trim(), original.templateId(), input.prompt(), original.status(), original.createdAt(), original.threadId(), original.threadTitle());
             var next = new ArrayList<>(tasks); next.set(i, updated); save(next); tasks.set(i, updated); return updated;
         }
         throw new ResponseStatusException(HttpStatus.NOT_FOUND);

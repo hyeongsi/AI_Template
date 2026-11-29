@@ -6,6 +6,16 @@ export default function TaskDetail({task, onBack, onUpdated}) {
   const [choice, setChoice] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState({title: task.title, prompt: task.prompt});
+  async function saveDraft(event) {
+    event.preventDefault(); setBusy(true); setMessage('');
+    try {
+      const response = await fetch('/api/tasks/' + encodeURIComponent(current.id) + '/draft', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(draft)});
+      if (!response.ok) throw new Error();
+      const saved = await response.json(); setCurrent(saved); setEditing(false); setMessage('작업 초안을 저장했습니다.'); onUpdated();
+    } catch { setMessage('초안을 저장하지 못했습니다.'); } finally { setBusy(false); }
+  }
   async function loadThreads() {
     setBusy(true); setMessage('');
     try { const response = await fetch('/api/codex/threads'); if (!response.ok) throw new Error(); const data = await response.json(); setThreads(data.data || []); }
@@ -21,5 +31,5 @@ export default function TaskDetail({task, onBack, onUpdated}) {
       const saved = await response.json(); setCurrent(saved); setThreads(null); setMessage('대화를 연결했습니다. 아직 실행되지 않았습니다.'); onUpdated();
     } catch { setMessage('대화 연결을 저장하지 못했습니다.'); } finally { setBusy(false); }
   }
-  return <section className="panel"><button className="back" onClick={onBack}>← 작업 목록</button><h2>{current.title}</h2><span className="tag">임시 저장 · 실행 전</span><p className="muted task-date">{new Date(current.createdAt).toLocaleString('ko-KR')}</p><div className="thread-selector"><div><h3>연결할 Codex 대화</h3><p className="muted">{current.threadTitle || '아직 선택한 대화가 없습니다.'}</p></div><button className="secondary" disabled={busy} onClick={loadThreads}>{current.threadId ? '대화 변경' : '대화 선택'}</button></div>{threads && <div className="thread-choice"><label htmlFor="thread-choice">대화 선택</label><select id="thread-choice" value={choice} onChange={e => setChoice(e.target.value)}><option value="">대화를 선택하세요</option>{threads.map(t => <option key={t.id} value={t.id}>{t.name || t.preview || '제목 없는 대화'} {t.cwd ? `— ${t.cwd}` : ''}</option>)}</select><button className="primary" disabled={!choice || busy} onClick={saveThread}>연결 저장</button></div>}<p className="muted" role="status">{message}</p><h3>저장된 요청문</h3><pre className="task-prompt">{current.prompt}</pre><p className="muted">이 작업은 아직 Codex에 전달되지 않았습니다.</p></section>;
+  return <section className="panel"><button className="back" onClick={onBack}>← 작업 목록</button><h2>{current.title}</h2><span className="tag">임시 저장 · 실행 전</span><p className="muted task-date">{new Date(current.createdAt).toLocaleString('ko-KR')}</p><div className="thread-selector"><div><h3>연결할 Codex 대화</h3><p className="muted">{current.threadTitle || '아직 선택한 대화가 없습니다.'}</p></div><button className="secondary" disabled={busy} onClick={loadThreads}>{current.threadId ? '대화 변경' : '대화 선택'}</button></div>{threads && <div className="thread-choice"><label htmlFor="thread-choice">대화 선택</label><select id="thread-choice" value={choice} onChange={e => setChoice(e.target.value)}><option value="">대화를 선택하세요</option>{threads.map(t => <option key={t.id} value={t.id}>{t.name || t.preview || '제목 없는 대화'} {t.cwd ? `— ${t.cwd}` : ''}</option>)}</select><button className="primary" disabled={!choice || busy} onClick={saveThread}>연결 저장</button></div>}<p className="muted" role="status">{message}</p>{editing ? <form onSubmit={saveDraft}><label>작업 제목<input required value={draft.title} onChange={e => setDraft({...draft,title:e.target.value})}/></label><label>요청문<textarea required rows="16" value={draft.prompt} onChange={e => setDraft({...draft,prompt:e.target.value})}/></label><div className="task-actions"><button className="primary" disabled={busy}>초안 저장</button><button type="button" className="secondary" onClick={() => {setDraft({title:current.title,prompt:current.prompt});setEditing(false);}}>취소</button></div></form> : <><div className="codex-heading"><h3>저장된 요청문</h3><button className="secondary" onClick={() => setEditing(true)}>초안 편집</button></div><pre className="task-prompt">{current.prompt}</pre></>}<p className="muted">이 작업은 아직 Codex에 전달되지 않았습니다.</p></section>;
 }
