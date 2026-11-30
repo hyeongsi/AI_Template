@@ -20,3 +20,4 @@
 .chat-activity summary { cursor: pointer; }
 .chat-activity ul { margin: .4rem 0; padding-left: 1.4rem; }
 .output-notice { padding: 10px 12px; border-radius: 8px; background: #fff5e8; color: #805315; font-size: 12px; }
+.latest-message { display: block; margin: 4px auto 12px; padding: 6px 11px; border: 1px solid #dfe5ef; border-radius: 16px; background: #fff; color: #5266c2; font-size: 12px; font-weight: 700; }
