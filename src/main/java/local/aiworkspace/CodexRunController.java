@@ -30,12 +30,21 @@ public class CodexRunController {
         volatile boolean interruptRequested;
         volatile int failedTools;
         Boolean outputTruncated = false;
+        String lastMessageId;
         final String cwd, runId, startedAt, prompt, mode;
         final StringBuilder output = new StringBuilder();
         final LinkedHashMap<String, Activity> activities = new LinkedHashMap<>();
         Run(String cwd, String prompt, String threadId, String mode) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
         Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); this.outputTruncated = view.outputTruncated(); if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
         synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining) outputTruncated = true; if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
+        synchronized void appendMessageDelta(String itemId, String value) {
+            if (value.isEmpty()) return;
+            if (itemId != null && !itemId.isBlank()) {
+                if (lastMessageId != null && !lastMessageId.equals(itemId)) append("\n\n");
+                lastMessageId = itemId;
+            }
+            append(value);
+        }
         synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) activities.put(activity.id(), activity); }
         synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated); }
     }
@@ -166,7 +175,7 @@ public class CodexRunController {
                         if (run.turnId == null || run.turnId.isBlank()) throw new IOException("실행 ID를 확인하지 못했습니다.");
                         if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) run.status = "RUNNING";
                     } else if (event.path("method").asText().equals("item/agentMessage/delta")) {
-                        run.append(event.path("params").path("delta").asText(""));
+                        run.appendMessageDelta(event.path("params").path("itemId").asText(null), event.path("params").path("delta").asText(""));
                     } else if (activityFrom(event) != null) {
                         run.activity(activityFrom(event));
                         if (isFailedToolEvent(event)) run.failedTools++;

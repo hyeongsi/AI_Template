@@ -10,6 +10,15 @@ import static org.mockito.Mockito.*;
 
 class CodexRunControllerTest {
     @TempDir Path directory;
+    @Test void separatesStreamedAgentMessagesWithoutSplittingTheirDeltas() {
+        var run = new CodexRunController.Run(directory.toString(), "prompt", "thread", "read-only");
+        run.appendMessageDelta("first", "진행 ");
+        run.appendMessageDelta("first", "설명");
+        run.appendMessageDelta("second", "");
+        run.appendMessageDelta("second", "최종 ");
+        run.appendMessageDelta("second", "답변");
+        assertEquals("진행 설명\n\n최종 답변", run.view().output());
+    }
     @Test void tracksTruncatedOutputAcrossSavedRuns() throws Exception {
         var run = new CodexRunController.Run(directory.toString(), "prompt", "thread", "read-only");
         run.append("a".repeat(100_000));
@@ -34,7 +43,7 @@ class CodexRunControllerTest {
             assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "danger-full-access")));
             runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "read-only"));
             long deadline = System.nanoTime() + 3_000_000_000L;
-            while ((runner.status(task.id()).status().equals("STARTING") || !java.nio.file.Files.readString(directory.resolve("runs.json")).contains("FAILED")) && System.nanoTime() < deadline) Thread.sleep(10);
+            while ((runner.status(task.id()).status().equals("STARTING") || !savedContains(directory.resolve("runs.json"), "FAILED")) && System.nanoTime() < deadline) Thread.sleep(10);
             var result = runner.status(task.id());
             assertEquals("FAILED", result.status());
             assertNotNull(result.error());
@@ -46,10 +55,14 @@ class CodexRunControllerTest {
             assertEquals("새 요청", runner.history(task.id()).get(0).prompt());
             assertEquals("workspace-write", runner.history(task.id()).get(0).mode());
             assertEquals("내용", runner.history(task.id()).get(1).prompt());
-            while (!java.nio.file.Files.readString(directory.resolve("runs.json")).contains("새 요청") && System.nanoTime() < deadline) Thread.sleep(10);
+            while (!savedContains(directory.resolve("runs.json"), "새 요청") && System.nanoTime() < deadline) Thread.sleep(10);
         } finally { runner.shutdown(); }
         var reopened = new CodexRunController(new ObjectMapper(), tasks, codex, directory.toString());
         try { assertEquals(2, reopened.history(task.id()).size()); } finally { reopened.shutdown(); }
+    }
+    private static boolean savedContains(Path path, String text) throws Exception {
+        try { return java.nio.file.Files.readString(path).contains(text); }
+        catch (java.nio.file.NoSuchFileException e) { return false; }
     }
     @Test void marksInterruptedExecutionUnknownAndRequiresAcknowledgement() throws Exception {
         var mapper = new ObjectMapper();
