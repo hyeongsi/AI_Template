@@ -21,22 +21,23 @@ public class CodexRunController {
     public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode) {}
     public record FollowupRequest(String prompt, String threadId) {}
     public record Activity(String id, String type, String status) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities) {}
-    private static class Run {
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated) {}
+    static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
         volatile Process process;
         volatile BufferedWriter writer;
         volatile boolean turnSent;
         volatile boolean interruptRequested;
         volatile int failedTools;
+        Boolean outputTruncated = false;
         final String cwd, runId, startedAt, prompt, mode;
         final StringBuilder output = new StringBuilder();
         final LinkedHashMap<String, Activity> activities = new LinkedHashMap<>();
         Run(String cwd, String prompt, String threadId, String mode) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
-        synchronized void append(String value) { int remaining = 100_000 - output.length(); if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); this.outputTruncated = view.outputTruncated(); if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
+        synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining) outputTruncated = true; if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
         synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) activities.put(activity.id(), activity); }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values())); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -112,7 +113,7 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of()) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false) : run.view();
     }
     @PostMapping("/interrupt") public synchronized RunView interrupt(@PathVariable String taskId) {
         tasks.requireTask(taskId);
