@@ -54,11 +54,6 @@ public class TemplateController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "제목과 본문을 입력하세요.");
     }
     private void save(List<Template> next) throws IOException {
-        Files.createDirectories(file.getParent());
-        Path temp = Files.createTempFile(file.getParent(), "templates-", ".tmp");
-        try {
-            mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), next);
-            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-        } finally { Files.deleteIfExists(temp); }
+        JsonStorage.write(mapper, file, next);
     }
 }

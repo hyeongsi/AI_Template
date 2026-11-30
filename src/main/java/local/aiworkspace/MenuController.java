@@ -34,10 +34,7 @@ public class MenuController {
         }
         if (!ids.equals(Set.of("home", "templates", "tasks", "settings")) || proposed.stream().noneMatch(m -> m.id().equals("settings") && m.visible())) throw invalid();
         var next = proposed.stream().map(m -> new Menu(m.id(), m.label().trim(), DEFAULTS.stream().filter(d -> d.id().equals(m.id())).findFirst().orElseThrow().icon(), m.visible())).toList();
-        Files.createDirectories(file.getParent());
-        Path temp = Files.createTempFile(file.getParent(), "menus-", ".tmp");
-        try { mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), next); Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
-        finally { Files.deleteIfExists(temp); }
+        JsonStorage.write(mapper, file, next);
         menus = next;
         return menus;
     }

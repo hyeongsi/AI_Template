@@ -216,11 +216,8 @@ public class CodexRunController {
         return new Activity(id, type, status);
     }
     private synchronized void persist() throws IOException {
-        Files.createDirectories(file.getParent());
         Map<String, List<RunView>> snapshot = new HashMap<>(); history.forEach((id, records) -> snapshot.put(id, records.stream().map(Run::view).toList()));
-        Path temp = Files.createTempFile(file.getParent(), "runs-", ".tmp");
-        try { mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), snapshot); Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
-        finally { Files.deleteIfExists(temp); }
+        JsonStorage.write(mapper, file, snapshot);
     }
     private void send(BufferedWriter writer, Object value) throws IOException { synchronized (writer) { writer.write(mapper.writeValueAsString(value)); writer.newLine(); writer.flush(); } }
     @PreDestroy void shutdown() { runs.values().forEach(run -> { if (run.process != null) run.process.destroyForcibly(); }); workers.shutdownNow(); timer.shutdownNow(); }

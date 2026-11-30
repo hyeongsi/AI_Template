@@ -57,9 +57,6 @@ public class TaskController {
         throw new ResponseStatusException(HttpStatus.NOT_FOUND);
     }
     private void save(List<Task> next) throws IOException {
-        Files.createDirectories(file.getParent());
-        Path temp = Files.createTempFile(file.getParent(), "tasks-", ".tmp");
-        try { mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), next); Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
-        finally { Files.deleteIfExists(temp); }
+        JsonStorage.write(mapper, file, next);
     }
 }

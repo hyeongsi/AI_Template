@@ -49,9 +49,6 @@ public class ProjectController {
         } catch (Exception e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "존재하는 절대 폴더 경로를 입력하세요."); }
     }
     private void save(List<Project> next) throws IOException {
-        Files.createDirectories(file.getParent());
-        Path temp = Files.createTempFile(file.getParent(), "projects-", ".tmp");
-        try { mapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), next); Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING); }
-        finally { Files.deleteIfExists(temp); }
+        JsonStorage.write(mapper, file, next);
     }
 }
