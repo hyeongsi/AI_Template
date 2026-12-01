@@ -14,6 +14,14 @@ export default function TaskRunner({task}) {
   const [acknowledge, setAcknowledge] = useState(false);
   const [mode, setMode] = useState('read-only');
   const [selectedConversation, setSelectedConversation] = useState(null);
+  const pendingKey = 'ai-workspace:pending-send:' + task.id;
+  const [uncertain, setUncertain] = useState(() => { try { return localStorage.getItem(pendingKey) === '1'; } catch { return false; } });
+  const [pendingStorageError, setPendingStorageError] = useState(false);
+  function rememberPending(value) {
+    setUncertain(value);
+    try { if (value) localStorage.setItem(pendingKey, '1'); else localStorage.removeItem(pendingKey); setPendingStorageError(false); }
+    catch { setPendingStorageError(true); }
+  }
   const storageKey = 'ai-workspace:chat-drafts:' + task.id;
   const [draftState, setDraftState] = useState(() => {
     try { const value = JSON.parse(localStorage.getItem(storageKey) || '{}'); return {values: value && typeof value === 'object' && !Array.isArray(value) ? value : {}, warning:''}; }
@@ -48,21 +56,21 @@ export default function TaskRunner({task}) {
     const timer = setInterval(refresh, 1500); return () => clearInterval(timer);
   }, [run.status, task.id]);
   async function start(event) {
-    event.preventDefault(); setLoading(true); setError('');
+    event.preventDefault(); if (uncertain || loading) return; setLoading(true); setError(''); rememberPending(true);
     try {
       const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cwd, mode, acknowledgeUncertain:acknowledge})});
-      if (!r.ok) throw new Error(r.status === 409 ? '이미 실행 중이거나 이전 실행을 확인해야 합니다.' : '실행하지 못했습니다. 작업 폴더의 절대 경로를 확인하세요.');
-      setRun(await r.json()); setSelectedConversation(null); setAcknowledge(false);
-    } catch (e) { setError(e.message); } finally { setLoading(false); }
+      if (!r.ok) { if ([400,404,409,422].includes(r.status)) rememberPending(false); throw new Error(r.status === 409 ? '이미 실행 중이거나 이전 실행을 확인해야 합니다.' : '실행 요청을 처리하지 못했습니다.'); }
+      const result = await r.json(); setRun(result); setSelectedConversation(null); setAcknowledge(false); rememberPending(false);
+    } catch (e) { setError(e.message); refresh(); } finally { setLoading(false); }
   }
   async function sendMessage(event) {
-    event.preventDefault(); if (!message.trim()) return;
-    setLoading(true); setError('');
+    event.preventDefault(); if (!message.trim() || uncertain || loading) return;
+    setLoading(true); setError(''); rememberPending(true);
     try {
       const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run/followup', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:message, threadId:viewRun.threadId})});
-      if (!r.ok) throw new Error(r.status === 409 ? '대화가 사용 중이거나 이전 실행이 정리 중입니다. 잠시 후 다시 시도하세요.' : r.status === 503 ? 'Windows 샌드박스 준비 상태를 확인하세요.' : '메시지를 보내지 못했습니다.');
-      updateDraft(viewRun.threadId, ''); setRun(await r.json()); setSelectedConversation(null);
-    } catch (e) { setError(e.message); } finally { setLoading(false); }
+      if (!r.ok) { if ([400,404,409,422].includes(r.status)) rememberPending(false); throw new Error(r.status === 409 ? '대화가 사용 중이거나 이전 실행이 정리 중입니다. 잠시 후 다시 시도하세요.' : r.status === 503 ? 'Windows 샌드박스 준비 상태를 확인하세요.' : '메시지 요청을 처리하지 못했습니다.'); }
+      const result = await r.json(); updateDraft(viewRun.threadId, ''); setRun(result); setSelectedConversation(null); rememberPending(false);
+    } catch (e) { setError(e.message); refresh(); } finally { setLoading(false); }
   }
   async function interrupt() {
     setError('');
@@ -80,9 +88,11 @@ export default function TaskRunner({task}) {
     {running && run.mode === 'workspace-write' && <p className="runner-note">응답을 중지해도 이미 수행된 파일 변경은 되돌려지지 않습니다.</p>}
     {(mode === 'workspace-write' || viewRun.mode === 'workspace-write') && <div className={'availability ' + (sandboxReady ? 'available_at_check' : 'in_use')} role="status">{readinessLoading ? 'Windows 샌드박스 준비 상태 확인 중…' : sandboxReady ? '샌드박스 준비 상태가 확인됐습니다. 실제 도구 실행 결과도 확인하세요.' : readiness === 'updateRequired' ? 'Windows 샌드박스 설정 또는 업데이트가 필요합니다. 준비가 완료될 때까지 폴더 수정 실행을 막습니다.' : '샌드박스 준비 상태를 확인하지 못했습니다. 폴더 수정 실행을 막습니다.'} <button type="button" className="text" disabled={readinessLoading} onClick={checkReadiness}>다시 확인</button></div>}
     <ConversationPicker taskId={task.id} run={run} selected={selectedConversation} onSelect={setSelectedConversation} disabled={running || loading || run.status === 'UNKNOWN'}/>
+    {uncertain && !loading && <div className="availability in_use" role="alert">전송 결과를 확인하지 못했습니다. 요청이 이미 실행됐을 수 있으니 대화와 실행 이력을 확인한 후 전송 잠금을 해제하세요. 초안은 유지됩니다. <button type="button" className="text" onClick={refresh}>실행 상태 새로고침</button> <button type="button" className="text" disabled={running} onClick={() => {rememberPending(false); setError('');}}>확인 후 잠금 해제</button></div>}
+    {pendingStorageError && <p className="codex-error" role="alert">브라우저에 전송 상태를 저장하지 못했습니다. 새로고침하기 전에 실행 이력을 확인하세요.</p>}
     {run.status === 'UNKNOWN' && <div className="availability in_use">실행 결과를 확인할 수 없습니다. Codex 대화를 먼저 확인하세요.</div>}
-    {viewRun.threadId && <><p className="muted run-id">Codex 대화 ID: {viewRun.threadId}</p><ChatHistory taskId={task.id} run={viewRun}/><ChatTemplatePicker disabled={running || loading || !['COMPLETED','FAILED','INTERRUPTED'].includes(viewRun.status)} onInsert={text => updateDraft(viewRun.threadId, message.trim() ? message + '\n\n' + text : text)}/><form className="chat-compose" onSubmit={sendMessage}><label htmlFor="chat-message">이 대화에 이어서 메시지 보내기</label><textarea id="chat-message" rows="3" placeholder="이전 대화에 이어서 요청을 입력하세요" value={message} disabled={running || loading || run.status === 'UNKNOWN' || !['COMPLETED','FAILED','INTERRUPTED'].includes(viewRun.status) || (viewRun.mode === 'workspace-write' && !sandboxReady)} onChange={e => updateDraft(viewRun.threadId, e.target.value)} onKeyDown={e => {if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); if (message.trim()) e.currentTarget.form.requestSubmit();}}}/><small className="muted">Enter로 보내기 · Shift+Enter로 줄 바꿈 · 초안은 이 브라우저에 저장됩니다</small>{draftState.warning && <small className="codex-error" role="alert">{draftState.warning}</small>}<button className="primary" disabled={running || loading || run.status === 'UNKNOWN' || !['COMPLETED','FAILED','INTERRUPTED'].includes(viewRun.status) || (viewRun.mode === 'workspace-write' && !sandboxReady) || !message.trim()}>{running ? '응답 중…' : '보내기'}</button></form></>}
-    <details className="new-chat" open={!run.threadId}><summary>새 대화 시작</summary><form onSubmit={start}><ProjectSelector value={cwd} onSelect={setCwd} disabled={running || loading}/><label>작업 폴더 절대 경로<input required placeholder="예: D:\\workspace\\my-project" value={cwd} disabled={running || loading} onChange={e => setCwd(e.target.value)}/></label><fieldset className="run-modes" disabled={running || loading}><legend>실행 권한</legend><label><input type="radio" name="run-mode" checked={mode === 'read-only'} onChange={() => setMode('read-only')}/>읽기 전용 — 파일을 변경하지 않는 분석</label><label><input type="radio" name="run-mode" checked={mode === 'workspace-write'} onChange={() => setMode('workspace-write')}/>작업 폴더 수정 (실험 중) — 선택한 폴더의 파일 변경 허용</label></fieldset><p className="muted">작업 폴더 수정 모드는 현재 환경에서 도구 실행에 실패할 수 있으며, 임시 파일 쓰기도 허용할 수 있습니다. 추가 권한이나 사용자 입력이 필요한 요청은 거부됩니다. 이 대화의 후속 메시지에도 같은 권한이 적용됩니다.</p>{run.status === 'UNKNOWN' && <label className="run-ack"><input type="checkbox" checked={acknowledge} onChange={e => setAcknowledge(e.target.checked)}/>이전 실행 결과를 확인했으며 새 대화를 시작하겠습니다.</label>}<button className="secondary" disabled={running || loading || (mode === 'workspace-write' && !sandboxReady) || (run.status === 'UNKNOWN' && !acknowledge)}>{running ? '실행 중…' : '저장된 요청문으로 새 대화 시작'}</button></form></details>
+    {viewRun.threadId && <><p className="muted run-id">Codex 대화 ID: {viewRun.threadId}</p><ChatHistory taskId={task.id} run={viewRun}/><ChatTemplatePicker disabled={running || loading || uncertain || !['COMPLETED','FAILED','INTERRUPTED'].includes(viewRun.status)} onInsert={text => updateDraft(viewRun.threadId, message.trim() ? message + '\n\n' + text : text)}/><form className="chat-compose" onSubmit={sendMessage}><label htmlFor="chat-message">이 대화에 이어서 메시지 보내기</label><textarea id="chat-message" rows="3" placeholder="이전 대화에 이어서 요청을 입력하세요" value={message} disabled={running || loading || uncertain || run.status === 'UNKNOWN' || !['COMPLETED','FAILED','INTERRUPTED'].includes(viewRun.status) || (viewRun.mode === 'workspace-write' && !sandboxReady)} onChange={e => updateDraft(viewRun.threadId, e.target.value)} onKeyDown={e => {if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); if (message.trim()) e.currentTarget.form.requestSubmit();}}}/><small className="muted">Enter로 보내기 · Shift+Enter로 줄 바꿈 · 초안은 이 브라우저에 저장됩니다</small>{draftState.warning && <small className="codex-error" role="alert">{draftState.warning}</small>}<button className="primary" disabled={running || loading || uncertain || run.status === 'UNKNOWN' || !['COMPLETED','FAILED','INTERRUPTED'].includes(viewRun.status) || (viewRun.mode === 'workspace-write' && !sandboxReady) || !message.trim()}>{running ? '응답 중…' : '보내기'}</button></form></>}
+    <details className="new-chat" open={!run.threadId}><summary>새 대화 시작</summary><form onSubmit={start}><ProjectSelector value={cwd} onSelect={setCwd} disabled={running || loading}/><label>작업 폴더 절대 경로<input required placeholder="예: D:\\workspace\\my-project" value={cwd} disabled={running || loading} onChange={e => setCwd(e.target.value)}/></label><fieldset className="run-modes" disabled={running || loading}><legend>실행 권한</legend><label><input type="radio" name="run-mode" checked={mode === 'read-only'} onChange={() => setMode('read-only')}/>읽기 전용 — 파일을 변경하지 않는 분석</label><label><input type="radio" name="run-mode" checked={mode === 'workspace-write'} onChange={() => setMode('workspace-write')}/>작업 폴더 수정 (실험 중) — 선택한 폴더의 파일 변경 허용</label></fieldset><p className="muted">작업 폴더 수정 모드는 현재 환경에서 도구 실행에 실패할 수 있으며, 임시 파일 쓰기도 허용할 수 있습니다. 추가 권한이나 사용자 입력이 필요한 요청은 거부됩니다. 이 대화의 후속 메시지에도 같은 권한이 적용됩니다.</p>{run.status === 'UNKNOWN' && <label className="run-ack"><input type="checkbox" checked={acknowledge} onChange={e => setAcknowledge(e.target.checked)}/>이전 실행 결과를 확인했으며 새 대화를 시작하겠습니다.</label>}<button className="secondary" disabled={running || loading || uncertain || (mode === 'workspace-write' && !sandboxReady) || (run.status === 'UNKNOWN' && !acknowledge)}>{running ? '실행 중…' : '저장된 요청문으로 새 대화 시작'}</button></form></details>
     {error && <p className="codex-error" role="alert">{error}</p>}{run.interruptError && <p className="codex-error" role="alert">{run.interruptError}</p>}{viewRun.error && <p className="codex-error" role="alert">{viewRun.error}</p>}{viewRun.failedTools > 0 && <div className="availability in_use" role="status">도구 실행 {viewRun.failedTools}건이 실패했습니다. 응답 완료는 작업 성공을 의미하지 않습니다. Codex 응답과 실제 결과를 확인하세요.</div>}{viewRun.cwd && <p className="muted run-id">실행 폴더: {viewRun.cwd}</p>}
     <RunHistory taskId={task.id} status={run.status}/>
   </section>;
