@@ -74,7 +74,10 @@ class CodexRunControllerTest {
         try {
             assertEquals("UNKNOWN", runner.status(task.id()).status());
             assertThrows(ResponseStatusException.class, () -> runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "read-only")));
-            assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("재전송", null)));
+            assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("재전송", null, false)));
+            var resumed = runner.followup(task.id(), new CodexRunController.FollowupRequest("이어서 질문", null, true));
+            assertEquals("thread", resumed.threadId());
+            assertEquals("UNKNOWN", runner.history(task.id()).get(1).status());
         } finally { runner.shutdown(); }
     }
     @Test void followupUsesExistingConversationAndKeepsPriorRun() throws Exception {
@@ -88,7 +91,7 @@ class CodexRunControllerTest {
         when(codex.sandboxReadiness()).thenReturn(mapper.readTree("{\"status\":\"ready\"}"));
         var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
         try {
-            var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이어서 질문", null));
+            var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이어서 질문", null, false));
             assertEquals("thread-id", next.threadId());
             assertEquals("이어서 질문", next.prompt());
             assertEquals("workspace-write", next.mode());
@@ -121,9 +124,9 @@ class CodexRunControllerTest {
         when(codex.findCodex()).thenReturn(directory.resolve("missing-executable").toString());
         var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
         try {
-            assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("질문", "unknown-thread")));
+            assertThrows(ResponseStatusException.class, () -> runner.followup(task.id(), new CodexRunController.FollowupRequest("질문", "unknown-thread", false)));
             assertThrows(ResponseStatusException.class, () -> runner.interrupt(task.id()));
-            var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이전 대화에 질문", "older-thread"));
+            var next = runner.followup(task.id(), new CodexRunController.FollowupRequest("이전 대화에 질문", "older-thread", false));
             assertEquals("older-thread", next.threadId());
             assertEquals(3, runner.history(task.id()).size());
         } finally { runner.shutdown(); }

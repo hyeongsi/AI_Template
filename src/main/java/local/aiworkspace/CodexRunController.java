@@ -19,7 +19,7 @@ import java.util.concurrent.*;
 @RequestMapping("/api/tasks/{taskId}/run")
 public class CodexRunController {
     public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode) {}
-    public record FollowupRequest(String prompt, String threadId) {}
+    public record FollowupRequest(String prompt, String threadId, boolean acknowledgeUncertain) {}
     public record Activity(String id, String type, String status) {}
     public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated) {}
     static class Run {
@@ -97,12 +97,12 @@ public class CodexRunController {
         tasks.requireTask(taskId);
         if (input.prompt() == null || input.prompt().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "메시지를 입력하세요.");
         Run latest = runs.get(taskId);
-        if (latest != null && ("STARTING".equals(latest.status) || "RUNNING".equals(latest.status) || "UNKNOWN".equals(latest.status))) throw new ResponseStatusException(HttpStatus.CONFLICT, "진행 중이거나 결과 확인이 필요한 작업이 있습니다.");
+        if (latest != null && ("STARTING".equals(latest.status) || "RUNNING".equals(latest.status) || ("UNKNOWN".equals(latest.status) && !input.acknowledgeUncertain()))) throw new ResponseStatusException(HttpStatus.CONFLICT, "진행 중이거나 결과 확인이 필요한 작업이 있습니다.");
         if (latest != null && latest.process != null && latest.process.isAlive()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행이 정리 중입니다. 잠시 후 다시 시도하세요.");
         String threadId = input.threadId() == null ? (latest == null ? null : latest.threadId) : input.threadId();
         Run selected = null;
         for (Run candidate : history.getOrDefault(taskId, List.of())) if (threadId != null && threadId.equals(candidate.threadId)) selected = candidate;
-        if (selected == null || !("COMPLETED".equals(selected.status) || "FAILED".equals(selected.status) || "INTERRUPTED".equals(selected.status)) || selected.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과가 확인된 대화에서만 이어서 보낼 수 있습니다.");
+        if (selected == null || !("COMPLETED".equals(selected.status) || "FAILED".equals(selected.status) || "INTERRUPTED".equals(selected.status) || ("UNKNOWN".equals(selected.status) && input.acknowledgeUncertain())) || selected.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과를 확인한 대화에서만 이어서 보낼 수 있습니다.");
         requireSandboxReady(selected.mode);
         return queue(taskId, latest, new Run(selected.cwd, input.prompt(), selected.threadId, selected.mode));
     }
