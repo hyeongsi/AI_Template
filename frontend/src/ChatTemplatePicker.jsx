@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
+import {fieldValue, renderTemplate, templateFields} from './templateFields';
 
 export default function ChatTemplatePicker({onInsert, disabled}) {
   const [templates, setTemplates] = useState([]);
@@ -12,11 +13,11 @@ export default function ChatTemplatePicker({onInsert, disabled}) {
     return () => {controller.abort(); window.removeEventListener('templates-changed', load);};
   }, []);
   const template = templates.find(item => item.id === selected);
-  const fields = useMemo(() => template ? [...new Set([...template.prompt.matchAll(/\[([^\[\]\n]+)\]/g)].map(match => match[1]))] : [], [template]);
-  const missing = fields.filter(field => !values[field]?.trim());
+  const fields = useMemo(() => template ? templateFields(template.prompt) : [], [template]);
+  const missing = fields.filter(field => !fieldValue(values, field).trim());
   function insert() {
     if (!template || missing.length) return;
-    onInsert(template.prompt.replace(/\[([^\[\]\n]+)\]/g, (_, field) => values[field].trim()));
+    onInsert(renderTemplate(template.prompt, values));
   }
-  return <details className="chat-templates"><summary>템플릿으로 메시지 작성</summary><div className="template-picker"><label htmlFor="chat-template">템플릿 선택</label><select id="chat-template" disabled={disabled} value={selected} onChange={e => {setSelected(e.target.value);setValues({});}}><option value="">템플릿을 선택하세요</option>{templates.map(item => <option key={item.id} value={item.id}>{item.cat || '미분류'} · {item.title}</option>)}</select>{error && <p className="codex-error" role="alert">{error}</p>}{fields.map(field => <label key={field}>{field}<textarea rows="2" disabled={disabled} value={values[field] || ''} onChange={e => setValues({...values,[field]:e.target.value})}/></label>)}{template && <><p className="muted">{missing.length ? `미입력 ${missing.length}개` : '입력한 내용으로 메시지를 만듭니다.'}</p><button type="button" className="secondary" disabled={disabled || missing.length > 0} onClick={insert}>메시지에 넣기</button></>}</div></details>;
+  return <details className="chat-templates"><summary>템플릿으로 메시지 작성</summary><div className="template-picker"><label htmlFor="chat-template">템플릿 선택</label><select id="chat-template" disabled={disabled} value={selected} onChange={e => {setSelected(e.target.value);setValues({});}}><option value="">템플릿을 선택하세요</option>{templates.map(item => <option key={item.id} value={item.id}>{item.cat || '미분류'} · {item.title}</option>)}</select>{error && <p className="codex-error" role="alert">{error}</p>}{fields.map(field => <label key={field}>{field}<textarea rows="2" disabled={disabled} value={fieldValue(values, field)} onChange={e => setValues({...values,[field]:e.target.value})}/></label>)}{template && <><p className="muted">{missing.length ? `미입력 ${missing.length}개` : '입력한 내용으로 메시지를 만듭니다.'}</p><button type="button" className="secondary" disabled={disabled || missing.length > 0} onClick={insert}>메시지에 넣기</button></>}</div></details>;
 }
