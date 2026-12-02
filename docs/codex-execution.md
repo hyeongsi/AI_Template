@@ -19,6 +19,8 @@ Codex 저장소에는 하나의 대화를 두 app-server가 동시에 쓰지 못
 
 2026-11-29 현재 설치된 Windows 데스크톱 Codex에서 이 프로젝트의 진행 중인 대화를 대상으로 별도 app-server의 `thread/resume`을 메시지 전송 없이 시도했다. `already has an active writer` 응답으로 거부됐다. 데스크톱의 기본 제어 소켓을 통한 proxy 초기화도 연결 실패했다. 따라서 현재 열려 있는 대화의 직접 전송은 검증된 경로가 없으며, 대화 목록과 이력 조회 성공을 전송 지원으로 간주하지 않는다.
 
+2026-12-02 일반 사용자 환경에서 현재 활성 대화에 대해 메시지를 전송하지 않고 `thread/resume`을 다시 시도했으며, 동일하게 `already has an active writer`로 거부됐다. 이 확인은 대화가 열린 당시의 결과이며 향후 버전의 지원 여부를 단정하지 않는다.
+
 같은 날 별도의 격리된 폴더에서 `workspace-write` 모드로 파일 생성을 시험했다. Codex 도구가 `app runtime provisioning service is unavailable; refusing helper fallback` 오류를 반환했고 파일은 생성되지 않았다. Codex 샌드박스 서비스는 실행 중이며 버전이 붙은 Primary Runtime 패키지들이 설치되어 있지만, `RegisteredCore` 레지스트리 키는 발견되지 않았다. [유사한 오류에 대한 공식 저장소의 사용자 보고](https://github.com/openai/codex/issues/63716)가 있으나 이 환경에서 등록 누락이 원인이라는 증거는 아직 없다. 설정 변경이나 보안 경계 우회 없이 추가 진단이 필요하다.
 
 공식 `windowsSandbox/readiness` 검사에서는 `updateRequired`가 반환됐다. [공식 app-server 문서](https://developers.openai.com/codex/app-server/)는 준비 상태 확인 후 설정 시작을 설명한다. 이 앱은 설정을 자동 시작하거나 운영체제 설정을 변경하지 않는다. Windows에서 상태가 `ready`가 아니면 작업 폴더 수정 실행과 해당 대화의 후속 실행을 서버에서 차단한다. 읽기 전용 모드는 이 검사로 차단하지 않는다.
