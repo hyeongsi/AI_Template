@@ -24,3 +24,9 @@ Codex 저장소에는 하나의 대화를 두 app-server가 동시에 쓰지 못
 공식 `windowsSandbox/readiness` 검사에서는 `updateRequired`가 반환됐다. [공식 app-server 문서](https://developers.openai.com/codex/app-server/)는 준비 상태 확인 후 설정 시작을 설명한다. 이 앱은 설정을 자동 시작하거나 운영체제 설정을 변경하지 않는다. Windows에서 상태가 `ready`가 아니면 작업 폴더 수정 실행과 해당 대화의 후속 실행을 서버에서 차단한다. 읽기 전용 모드는 이 검사로 차단하지 않는다.
 
 2026-11-30 사용자 승인 후 공식 `windowsSandbox/setupStart`의 `elevated` 모드를 실행했다. 시작 요청은 수락됐으나 완료 이벤트는 `success: false`, `app runtime provisioning service is unavailable; refusing helper fallback`을 반환했다. 이후 준비 상태는 여전히 `updateRequired`이며 `CodexSandboxService.OpenAI.Codex` 서비스는 실행 중이었다. 이 결과만으로 서비스 연결 실패의 정확한 원인을 단정할 수 없다. 앱에서 쓰기 실행은 차단된 상태로 유지한다.
+
+## 일반 사용자 환경 재확인
+
+2026-12-02 중첩된 Codex 샌드박스의 영향을 구분하기 위해 일반 사용자 환경에서 데스크톱 포함 실행 파일(`codex-cli 0.171.0-alpha.13.2`)로 다시 확인했다. 공식 준비 상태는 `updateRequired`였고, 기존에 승인된 `elevated` 설정을 다시 요청했으나 같은 서비스 오류로 실패했다. 서비스는 실행 중이고 `RegisteredCore` 키는 없었지만, 이것만으로 오류 원인은 확정할 수 없다. `codex doctor --summary --ascii`도 elevated 샌드박스 구성이 미완료 또는 오래되었다고 보고했다. 설치된 데스크톱 앱은 `26.1120.6357.0`이며 진단은 더 새 버전을 알렸다. 업데이트가 이 문제를 해결하는지는 확인되지 않았다.
+
+사용자는 일반 PowerShell에서 프로젝트 루트의 `node scripts/check-sandbox.mjs`로 공식 준비 상태를 다시 확인할 수 있다. 이 명령은 설정을 변경하거나 모델 요청을 보내지 않는다. 상태가 `ready`여도 실제 명령 실행은 별도로 검증해야 한다. 실패 시 데스크톱 업데이트 및 공식 지원 경로를 확인하며, 이 진단만을 근거로 서비스 재시작이나 레지스트리 수정을 자동 수행하지 않는다.
