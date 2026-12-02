@@ -10,6 +10,29 @@ import static org.mockito.Mockito.*;
 
 class CodexRunControllerTest {
     @TempDir Path directory;
+    @Test void checkpointsPartialResponseAndRecoversItAsUncertain() throws Exception {
+        var mapper = new ObjectMapper();
+        var original = new CodexRunController.Run(directory.toString(), "prompt", "thread", "read-only");
+        original.status = "RUNNING";
+        JsonStorage.write(mapper, directory.resolve("runs.json"), java.util.Map.of("task", java.util.List.of(original.view())));
+        var tasks = new TaskController(mapper, directory.toString());
+        var runner = new CodexRunController(mapper, tasks, mock(CodexController.class), directory.toString());
+        try {
+            var field = CodexRunController.class.getDeclaredField("runs"); field.setAccessible(true);
+            @SuppressWarnings("unchecked") var runs = (java.util.Map<String, CodexRunController.Run>) field.get(runner);
+            var run = runs.get("task"); run.status = "RUNNING";
+            run.appendMessageDelta("message", "저장된 부분 응답");
+            run.activity(new CodexRunController.Activity("tool", "commandExecution", "running"));
+            runner.checkpoint(run);
+            var restored = new CodexRunController(mapper, tasks, mock(CodexController.class), directory.toString());
+            try {
+                var saved = mapper.readTree(directory.resolve("runs.json").toFile()).path("task").get(0);
+                assertEquals("UNKNOWN", saved.path("status").asText());
+                assertEquals("저장된 부분 응답", saved.path("output").asText());
+                assertEquals("tool", saved.path("activities").get(0).path("id").asText());
+            } finally { restored.shutdown(); }
+        } finally { runner.shutdown(); }
+    }
     @Test void fileApprovalShowsCompleteChangesAndRefusesSessionWideGrants() throws Exception {
         var mapper = new ObjectMapper();
         var runner = new CodexRunController(mapper, new TaskController(mapper, directory.toString()), mock(CodexController.class), directory.toString());

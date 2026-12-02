@@ -20,6 +20,7 @@ import java.util.concurrent.*;
 @RestController
 @RequestMapping("/api/tasks/{taskId}/run")
 public class CodexRunController {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CodexRunController.class);
     public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode, boolean plan, boolean commandApprovals) {}
     public record FollowupRequest(String prompt, String threadId, boolean acknowledgeUncertain, boolean plan, boolean commandApprovals) {}
     public record InputResponse(String token, Map<String, String> answers) {}
@@ -40,6 +41,7 @@ public class CodexRunController {
         volatile PendingInput pendingInput;
         volatile PendingApproval pendingApproval;
         Boolean outputTruncated = false;
+        long revision, checkpointedRevision;
         String lastMessageId;
         final String cwd, runId, startedAt, prompt, mode;
         final boolean plan, commandApprovals;
@@ -49,7 +51,7 @@ public class CodexRunController {
         Run(String cwd, String prompt, String threadId, String mode) { this(cwd, prompt, threadId, mode, false, false); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.plan = plan; this.commandApprovals = commandApprovals; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
         Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
-        synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining) outputTruncated = true; if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
+        synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining && !Boolean.TRUE.equals(outputTruncated)) { outputTruncated = true; revision++; } if (remaining > 0 && !value.isEmpty()) { output.append(value, 0, Math.min(remaining, value.length())); revision++; } }
         synchronized void appendMessageDelta(String itemId, String value) {
             if (value.isEmpty()) return;
             if (itemId != null && !itemId.isBlank()) {
@@ -58,7 +60,7 @@ public class CodexRunController {
             }
             append(value);
         }
-        synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) activities.put(activity.id(), activity); }
+        synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) { if (!activity.equals(activities.put(activity.id(), activity))) revision++; } }
         synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
@@ -200,6 +202,7 @@ public class CodexRunController {
     }
     private void execute(Run run, String prompt) {
         ScheduledFuture<?> deadline = timer.schedule(() -> { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다. Codex 대화에서 결과를 확인하세요."; run.status = run.turnSent ? "UNKNOWN" : "FAILED"; if (run.process != null) run.process.destroyForcibly(); } }, 5, TimeUnit.MINUTES);
+        ScheduledFuture<?> checkpoint = timer.scheduleWithFixedDelay(() -> { try { checkpoint(run); } catch (IOException e) { log.warn("Codex response checkpoint failed; will retry", e); } }, 3, 3, TimeUnit.SECONDS);
         try {
             Process process = new ProcessBuilder(codex.findCodex(), "app-server").redirectError(ProcessBuilder.Redirect.DISCARD).start();
             run.process = process;
@@ -275,7 +278,7 @@ public class CodexRunController {
             }
         } finally {
             synchronized (run) { run.pendingInput = null; run.pendingApproval = null; run.writer = null; }
-            deadline.cancel(false); if (run.process != null) run.process.destroyForcibly();
+            deadline.cancel(false); checkpoint.cancel(false); if (run.process != null) run.process.destroyForcibly();
             try { persist(); } catch (IOException e) { run.error = "실행 결과를 디스크에 저장하지 못했습니다. 현재 화면에서 결과를 확인하세요."; }
         }
     }
@@ -388,6 +391,12 @@ public class CodexRunController {
     private synchronized void persist() throws IOException {
         Map<String, List<RunView>> snapshot = new HashMap<>(); history.forEach((id, records) -> snapshot.put(id, records.stream().map(Run::view).toList()));
         JsonStorage.write(mapper, file, snapshot);
+    }
+    synchronized void checkpoint(Run run) throws IOException {
+        long revision;
+        synchronized (run) { revision = run.revision; if (revision == run.checkpointedRevision) return; }
+        persist();
+        synchronized (run) { run.checkpointedRevision = revision; }
     }
     private void send(BufferedWriter writer, Object value) throws IOException { synchronized (writer) { writer.write(mapper.writeValueAsString(value)); writer.newLine(); writer.flush(); } }
     @PreDestroy void shutdown() { runs.values().forEach(run -> { if (run.process != null) run.process.destroyForcibly(); }); workers.shutdownNow(); timer.shutdownNow(); }
