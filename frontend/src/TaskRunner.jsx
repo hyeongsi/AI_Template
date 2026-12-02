@@ -60,12 +60,12 @@ export default function TaskRunner({task}) {
   useEffect(() => { refresh(); }, [task.id]);
   useEffect(() => { if (mode === 'workspace-write' || viewRun.mode === 'workspace-write') checkReadiness(); }, [mode, viewRun.mode]);
   useEffect(() => {
-    if (!['STARTING','RUNNING'].includes(run.status)) return;
+    if (!['STARTING','RUNNING'].includes(run.status) && !run.finalizing) return;
     let stopped = false, timer;
     async function poll() { await refresh(); if (!stopped) timer = setTimeout(poll, 1500); }
     timer = setTimeout(poll, 1500);
     return () => { stopped = true; clearTimeout(timer); };
-  }, [run.status, task.id]);
+  }, [run.status, run.finalizing, task.id]);
   async function start(event) {
     event.preventDefault(); if (uncertain || loading || statusError) return; statusVersion.current++; setLoading(true); setError(''); rememberPending(true);
     try {
@@ -92,7 +92,7 @@ export default function TaskRunner({task}) {
       applyRun(await response.json());
     } catch (e) {setError(e.message);}
   }
-  const running = ['STARTING','RUNNING'].includes(run.status);
+  const running = ['STARTING','RUNNING'].includes(run.status) || run.finalizing;
   const sandboxReady = readiness === 'ready' || readiness === 'notRequired';
   return <section className="runner">
     <div className="codex-heading"><div><h3>Codex와 대화</h3><p className="muted">작업별 별도 대화에서 맥락을 이어갑니다.</p></div><div className="run-controls"><span className="tag">{labels[viewRun.status] || viewRun.status}</span>{run.status === 'RUNNING' && <button type="button" className="secondary" disabled={run.interruptRequested} onClick={interrupt}>{run.interruptRequested ? '중지 요청 중…' : '응답 중지'}</button>}</div></div>
@@ -106,6 +106,7 @@ export default function TaskRunner({task}) {
     {statusError && <div className="availability in_use" role="status">{statusError} <button type="button" className="text" onClick={refresh}>상태 다시 확인</button></div>}
     {uncertain && !loading && <div className="availability in_use" role="alert">전송 결과를 확인하지 못했습니다. 요청이 이미 실행됐을 수 있으니 대화와 실행 이력을 확인한 후 전송 잠금을 해제하세요. 초안은 유지됩니다. <button type="button" className="text" onClick={refresh}>실행 상태 새로고침</button> <button type="button" className="text" disabled={running} onClick={() => {rememberPending(false); setError('');}}>확인 후 잠금 해제</button></div>}
     {pendingStorageError && <p className="codex-error" role="alert">브라우저에 전송 상태를 저장하지 못했습니다. 새로고침하기 전에 실행 이력을 확인하세요.</p>}
+    {run.saveWarning && <div className="availability in_use" role="alert">실행 결과를 디스크에 저장하지 못했습니다. 화면의 응답을 복사해 두고 저장 공간과 권한을 확인하세요.{running && ' 실행 중에는 저장을 다시 시도합니다.'}</div>}
     <CodexInput taskId={task.id} run={run}/>
     <CodexApproval taskId={task.id} run={run}/>
     {(run.status === 'UNKNOWN' || viewRun.status === 'UNKNOWN') && <div className="availability in_use">실행 결과를 확인할 수 없습니다. Codex 대화와 실제 작업 결과를 먼저 확인하세요. <label className="run-ack"><input type="checkbox" checked={acknowledge} onChange={e => setAcknowledge(e.target.checked)}/>이전 실행 결과를 확인했습니다.</label></div>}
