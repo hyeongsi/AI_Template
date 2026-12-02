@@ -21,3 +21,12 @@
 .chat-activity ul { margin: .4rem 0; padding-left: 1.4rem; }
 .output-notice { padding: 10px 12px; border-radius: 8px; background: #fff5e8; color: #805315; font-size: 12px; }
 .latest-message { display: block; margin: 4px auto 12px; padding: 6px 11px; border: 1px solid #dfe5ef; border-radius: 16px; background: #fff; color: #5266c2; font-size: 12px; font-weight: 700; }
+.codex-input-request { padding: 16px; margin: 14px 0; border: 1px solid #cbd7ff; border-radius: 10px; background: #f2f5ff; }
+.codex-input-request h4 { margin: 0 0 7px; color: #354a9c; }
+.codex-input-request fieldset { border: 1px solid #dce3f6; border-radius: 8px; margin: 12px 0; padding: 10px 12px; }
+.codex-input-request legend { font-size: 13px; color: #354565; }
+.runner .input-options label { display: flex; align-items: baseline; gap: 7px; margin: 8px 0; font-size: 13px; }
+.input-options input { width: auto; }
+.input-options small { color: #71809a; }
+.run-plan { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: #455779; font-size: 13px; }
+.run-plan input { width: auto; margin: 0; }
