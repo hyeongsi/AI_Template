@@ -21,21 +21,21 @@ public class CodexRunController {
     public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode) {}
     public record FollowupRequest(String prompt, String threadId, boolean acknowledgeUncertain) {}
     public record Activity(String id, String type, String status) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests) {}
     static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
         volatile Process process;
         volatile BufferedWriter writer;
         volatile boolean turnSent;
         volatile boolean interruptRequested;
-        volatile int failedTools;
+        volatile int failedTools, rejectedRequests;
         Boolean outputTruncated = false;
         String lastMessageId;
         final String cwd, runId, startedAt, prompt, mode;
         final StringBuilder output = new StringBuilder();
         final LinkedHashMap<String, Activity> activities = new LinkedHashMap<>();
         Run(String cwd, String prompt, String threadId, String mode) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); this.outputTruncated = view.outputTruncated(); if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
         synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining) outputTruncated = true; if (remaining > 0) output.append(value, 0, Math.min(remaining, value.length())); }
         synchronized void appendMessageDelta(String itemId, String value) {
             if (value.isEmpty()) return;
@@ -46,7 +46,7 @@ public class CodexRunController {
             append(value);
         }
         synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) activities.put(activity.id(), activity); }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -122,7 +122,7 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0) : run.view();
     }
     @PostMapping("/interrupt") public synchronized RunView interrupt(@PathVariable String taskId) {
         tasks.requireTask(taskId);
@@ -187,7 +187,7 @@ public class CodexRunController {
                         else { run.status = "FAILED"; run.error = "Codex 실행이 완료되지 않았습니다: " + status; }
                         return;
                     } else if (event.has("id") && event.has("method")) {
-                        send(writer, Map.of("id",event.get("id"),"error",Map.of("code",-32000,"message","이 실행에서는 승인 또는 추가 입력을 지원하지 않습니다.")));
+                        rejectUnsupportedRequest(run, writer, event);
                     }
                 }
                 if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) { run.status = run.turnSent ? "UNKNOWN" : "FAILED"; run.error = "Codex 연결이 완료 전에 종료됐습니다. 대화에서 결과를 확인하세요."; }
@@ -205,6 +205,10 @@ public class CodexRunController {
     static boolean isFailedToolEvent(JsonNode event) {
         JsonNode item = event.path("params").path("item");
         return event.path("method").asText().equals("item/completed") && item.path("status").asText().equals("failed") && Set.of("commandExecution", "fileChange", "mcpToolCall").contains(item.path("type").asText());
+    }
+    void rejectUnsupportedRequest(Run run, BufferedWriter writer, JsonNode event) throws IOException {
+        run.rejectedRequests++;
+        send(writer, Map.of("id",event.get("id"),"error",Map.of("code",-32000,"message","이 실행에서는 승인 또는 추가 입력을 지원하지 않습니다.")));
     }
     static Activity activityFrom(JsonNode event) {
         String method = event.path("method").asText();
