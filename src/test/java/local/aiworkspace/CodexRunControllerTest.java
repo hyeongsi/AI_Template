@@ -10,6 +10,33 @@ import static org.mockito.Mockito.*;
 
 class CodexRunControllerTest {
     @TempDir Path directory;
+    @Test void retriesOnlyTheMatchingFinishedRunAndKeepsWarningOnFailure() throws Exception {
+        var mapper = new ObjectMapper();
+        Path data = directory.resolve("data"), backup = directory.resolve("backup");
+        var tasks = new TaskController(mapper, data.toString());
+        var task = tasks.create(new TaskController.Task(null, "test", null, "prompt", null, null, null, null));
+        var original = new CodexRunController.Run(directory.toString(), "prompt", "thread", "read-only");
+        original.status = "COMPLETED"; original.append("saved response");
+        JsonStorage.write(mapper, data.resolve("runs.json"), java.util.Map.of(task.id(), java.util.List.of(original.view())));
+        var runner = new CodexRunController(mapper, tasks, mock(CodexController.class), data.toString());
+        try {
+            var field = CodexRunController.class.getDeclaredField("runs"); field.setAccessible(true);
+            @SuppressWarnings("unchecked") var runs = (java.util.Map<String, CodexRunController.Run>) field.get(runner);
+            var run = runs.get(task.id()); run.saveWarning = true;
+            assertThrows(ResponseStatusException.class, () -> runner.retrySave(task.id(), new CodexRunController.SaveRetryRequest("stale")));
+            run.finalized = false;
+            assertThrows(ResponseStatusException.class, () -> runner.retrySave(task.id(), new CodexRunController.SaveRetryRequest(run.runId)));
+            run.finalized = true;
+            java.nio.file.Files.move(data, backup);
+            java.nio.file.Files.writeString(data, "blocks directory creation");
+            assertThrows(ResponseStatusException.class, () -> runner.retrySave(task.id(), new CodexRunController.SaveRetryRequest(run.runId)));
+            assertTrue(run.view().saveWarning());
+            java.nio.file.Files.delete(data);
+            java.nio.file.Files.move(backup, data);
+            assertFalse(runner.retrySave(task.id(), new CodexRunController.SaveRetryRequest(run.runId)).saveWarning());
+            assertEquals("saved response", mapper.readTree(data.resolve("runs.json").toFile()).path(task.id()).get(0).path("output").asText());
+        } finally { runner.shutdown(); }
+    }
     @Test void reportsCheckpointFailureAndClearsWarningAfterRetry() throws Exception {
         var mapper = new ObjectMapper();
         Path data = directory.resolve("data"), backup = directory.resolve("backup");

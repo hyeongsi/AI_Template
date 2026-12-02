@@ -23,6 +23,7 @@ public class CodexRunController {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CodexRunController.class);
     public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode, boolean plan, boolean commandApprovals) {}
     public record FollowupRequest(String prompt, String threadId, boolean acknowledgeUncertain, boolean plan, boolean commandApprovals) {}
+    public record SaveRetryRequest(String runId) {}
     public record InputResponse(String token, Map<String, String> answers) {}
     public record InputView(String token, JsonNode questions) {}
     private record PendingInput(String token, JsonNode requestId, JsonNode questions) {}
@@ -140,6 +141,17 @@ public class CodexRunController {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
         return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false) : run.view();
+    }
+    @PostMapping("/retry-save") public synchronized RunView retrySave(@PathVariable String taskId, @RequestBody SaveRetryRequest request) {
+        tasks.requireTask(taskId);
+        Run run = runs.get(taskId);
+        if (run == null || request.runId() == null || !request.runId().equals(run.runId) || !run.finalized)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "저장할 실행이 변경되었거나 아직 종료되지 않았습니다.");
+        if (!run.saveWarning) return run.view();
+        run.saveWarning = false;
+        try { persist(); }
+        catch (IOException e) { run.saveWarning = true; throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "실행 결과를 저장하지 못했습니다."); }
+        return run.view();
     }
     @PostMapping("/interrupt") public synchronized RunView interrupt(@PathVariable String taskId) {
         tasks.requireTask(taskId);
