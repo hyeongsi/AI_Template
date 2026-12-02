@@ -227,11 +227,9 @@ public class CodexRunController {
                         if (run.status.equals("FAILED") || run.status.equals("UNKNOWN")) return;
                         Map<String, Object> turnParams = new HashMap<>();
                         turnParams.put("threadId", run.threadId); turnParams.put("input", List.of(Map.of("type","text","text",prompt)));
-                        if (run.plan) {
-                            String model = event.path("result").path("model").asText();
-                            if (model.isBlank()) throw new IOException("계획 모드의 모델을 확인하지 못했습니다.");
-                            turnParams.put("collaborationMode", Map.of("mode", "plan", "settings", Map.of("model", model)));
-                        }
+                        String model = event.path("result").path("model").asText();
+                        if (model.isBlank()) throw new IOException("실행 모델을 확인하지 못했습니다.");
+                        turnParams.put("collaborationMode", Map.of("mode", run.plan ? "plan" : "default", "settings", Map.of("model", model)));
                         run.turnSent = true;
                         send(writer, Map.of("id",3,"method","turn/start","params",turnParams));
                     } else if (event.path("id").asInt(-1) == 3 && event.has("result")) {
