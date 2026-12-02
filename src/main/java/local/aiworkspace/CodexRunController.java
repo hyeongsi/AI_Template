@@ -26,7 +26,7 @@ public class CodexRunController {
     public record InputView(String token, JsonNode questions) {}
     private record PendingInput(String token, JsonNode requestId, JsonNode questions) {}
     public record ApprovalResponse(String token, String decision) {}
-    public record ApprovalView(String token, String command, String cwd, String reason, String itemCommand, String itemCwd, String rejectDecision) {}
+    public record ApprovalView(String token, String command, String cwd, String reason, String itemCommand, String itemCwd, String rejectDecision, String type, JsonNode changes) {}
     private record PendingApproval(ApprovalView view, JsonNode requestId) {}
     public record Activity(String id, String type, String status) {}
     public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals) {}
@@ -45,7 +45,7 @@ public class CodexRunController {
         final boolean plan, commandApprovals;
         final StringBuilder output = new StringBuilder();
         final LinkedHashMap<String, Activity> activities = new LinkedHashMap<>();
-        final Map<String, JsonNode> commandItems = new HashMap<>();
+        final Map<String, JsonNode> approvalItems = new HashMap<>();
         Run(String cwd, String prompt, String threadId, String mode) { this(cwd, prompt, threadId, mode, false, false); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.plan = plan; this.commandApprovals = commandApprovals; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
         Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
@@ -242,7 +242,7 @@ public class CodexRunController {
                         run.appendMessageDelta(event.path("params").path("itemId").asText(null), event.path("params").path("delta").asText(""));
                     } else if (activityFrom(event) != null) {
                         JsonNode item = event.path("params").path("item");
-                        if (event.path("method").asText().equals("item/started") && item.path("type").asText().equals("commandExecution") && run.commandItems.size() < 200) run.commandItems.put(item.path("id").asText(), item.deepCopy());
+                        if (event.path("method").asText().equals("item/started") && Set.of("commandExecution", "fileChange").contains(item.path("type").asText()) && run.approvalItems.size() < 200) run.approvalItems.put(item.path("id").asText(), item.deepCopy());
                         run.activity(activityFrom(event));
                         if (isFailedToolEvent(event)) run.failedTools++;
                     } else if (event.path("method").asText().equals("turn/completed")) {
@@ -262,6 +262,8 @@ public class CodexRunController {
                         // Await a response through the local UI; the app-server may also resolve it.
                     } else if (event.has("id") && event.path("method").asText().equals("item/commandExecution/requestApproval") && registerApproval(run, event)) {
                         // The user decides for this command only.
+                    } else if (event.has("id") && event.path("method").asText().equals("item/fileChange/requestApproval") && registerFileApproval(run, event)) {
+                        // The user decides for the displayed changes only.
                     } else if (event.has("id") && event.has("method")) {
                         rejectUnsupportedRequest(run, writer, event);
                     }
@@ -303,7 +305,7 @@ public class CodexRunController {
             if (!accept || (!decline && !cancel)) return false;
             if (!decline) rejectDecision = "cancel";
         }
-        JsonNode started = run.commandItems.get(itemId);
+        JsonNode started = run.approvalItems.get(itemId);
         String command = params.path("command").asText(""), cwd = params.path("cwd").asText("");
         String itemCommand = "", itemCwd = "";
         if (started != null) {
@@ -317,7 +319,29 @@ public class CodexRunController {
         try { if (!Path.of(cwd).isAbsolute()) return false; } catch (InvalidPathException e) { return false; }
         synchronized (run) {
             if (run.pendingApproval != null) return false;
-            run.pendingApproval = new PendingApproval(new ApprovalView(UUID.randomUUID().toString(), command, cwd, params.path("reason").asText(""), itemCommand, itemCwd, rejectDecision), event.get("id"));
+            run.pendingApproval = new PendingApproval(new ApprovalView(UUID.randomUUID().toString(), command, cwd, params.path("reason").asText(""), itemCommand, itemCwd, rejectDecision, "command", null), event.get("id"));
+            return true;
+        }
+    }
+    boolean registerFileApproval(Run run, JsonNode event) {
+        JsonNode params = event.path("params");
+        String turnId = params.path("turnId").asText(), itemId = params.path("itemId").asText();
+        if (!run.commandApprovals || !params.path("threadId").asText().equals(run.threadId) || turnId.isBlank() || (run.turnId != null && !turnId.equals(run.turnId)) || itemId.isBlank()) return false;
+        if (!params.path("grantRoot").isMissingNode() && !params.path("grantRoot").isNull()) return false;
+        JsonNode item = run.approvalItems.get(itemId), changes = item == null ? null : item.path("changes");
+        if (item == null || !item.path("type").asText().equals("fileChange") || !changes.isArray() || changes.isEmpty() || changes.size() > 50) return false;
+        long total = 0;
+        for (JsonNode change : changes) {
+            if (!change.path("path").isTextual() || change.path("path").asText().isBlank() || !change.path("diff").isTextual()) return false;
+            if (!Set.of("add", "update", "delete").contains(change.path("kind").path("type").asText())) return false;
+            JsonNode move = change.path("kind").path("move_path");
+            if (!move.isMissingNode() && !move.isNull() && (!move.isTextual() || move.asText().isBlank())) return false;
+            total += change.path("path").asText().length() + change.path("diff").asText().length() + move.asText("").length();
+            if (total > 500_000) return false;
+        }
+        synchronized (run) {
+            if (run.pendingApproval != null) return false;
+            run.pendingApproval = new PendingApproval(new ApprovalView(UUID.randomUUID().toString(), "", run.cwd, params.path("reason").asText(""), "", "", "decline", "fileChange", changes.deepCopy()), event.get("id"));
             return true;
         }
     }

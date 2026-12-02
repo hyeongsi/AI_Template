@@ -10,6 +10,32 @@ import static org.mockito.Mockito.*;
 
 class CodexRunControllerTest {
     @TempDir Path directory;
+    @Test void fileApprovalShowsCompleteChangesAndRefusesSessionWideGrants() throws Exception {
+        var mapper = new ObjectMapper();
+        var runner = new CodexRunController(mapper, new TaskController(mapper, directory.toString()), mock(CodexController.class), directory.toString());
+        var run = new CodexRunController.Run(directory.toString(), "prompt", "thread", "read-only", false, true);
+        var output = new java.io.StringWriter(); run.writer = new java.io.BufferedWriter(output); run.status = "RUNNING"; run.turnId = "turn";
+        var event = mapper.readTree("{\"id\":77,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"thread\",\"turnId\":\"turn\",\"itemId\":\"patch\"}}");
+        try {
+            assertFalse(runner.registerFileApproval(run, event));
+            run.approvalItems.put("patch", mapper.readTree("{\"type\":\"fileChange\",\"changes\":[{\"path\":\"file.txt\",\"kind\":{\"type\":\"update\",\"move_path\":\"next.txt\"},\"diff\":\"-old\\n+new\"}]}"));
+            var broad = event.deepCopy(); ((com.fasterxml.jackson.databind.node.ObjectNode)broad.path("params")).put("grantRoot", "C:\\outside");
+            assertFalse(runner.registerFileApproval(run, broad));
+            var huge = (com.fasterxml.jackson.databind.node.ObjectNode)run.approvalItems.get("patch").deepCopy();
+            ((com.fasterxml.jackson.databind.node.ObjectNode)huge.path("changes").get(0)).put("diff", "x".repeat(500_001));
+            run.approvalItems.put("patch", huge);
+            assertFalse(runner.registerFileApproval(run, event));
+            run.approvalItems.put("patch", mapper.readTree("{\"type\":\"fileChange\",\"changes\":[{\"path\":\"file.txt\",\"kind\":{\"type\":\"update\",\"move_path\":\"next.txt\"},\"diff\":\"-old\\n+new\"}]}"));
+            assertTrue(runner.registerFileApproval(run, event));
+            var approval = CodexRunController.approvalView(run);
+            assertEquals("fileChange", approval.type());
+            assertEquals("-old\n+new", approval.changes().get(0).path("diff").asText());
+            assertEquals("next.txt", approval.changes().get(0).path("kind").path("move_path").asText());
+            runner.respondToApproval(run, new CodexRunController.ApprovalResponse(approval.token(), "accept"));
+            assertEquals("accept", mapper.readTree(output.toString()).path("result").path("decision").asText());
+            assertNull(CodexRunController.approvalView(run));
+        } finally { runner.shutdown(); }
+    }
     @Test void requiresExplicitApprovalAndRejectsUnclearScopes() throws Exception {
         var mapper = new ObjectMapper();
         var runner = new CodexRunController(mapper, new TaskController(mapper, directory.toString()), mock(CodexController.class), directory.toString());
@@ -39,7 +65,7 @@ class CodexRunControllerTest {
             assertEquals("cancel", next.rejectDecision());
             assertThrows(ResponseStatusException.class, () -> runner.respondToApproval(run, new CodexRunController.ApprovalResponse(next.token(), "decline")));
             runner.respondToApproval(run, new CodexRunController.ApprovalResponse(next.token(), "cancel"));
-            run.commandItems.put("item", mapper.readTree("{\"command\":\"different display command\",\"cwd\":\"C:\\\\other\"}"));
+            run.approvalItems.put("item", mapper.readTree("{\"command\":\"different display command\",\"cwd\":\"C:\\\\other\"}"));
             assertTrue(runner.registerApproval(run, request));
             var accept = CodexRunController.approvalView(run);
             assertEquals("different display command", accept.itemCommand());

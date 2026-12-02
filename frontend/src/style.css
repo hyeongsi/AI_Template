@@ -28,8 +28,8 @@
 .runner .input-options label { display: flex; align-items: baseline; gap: 7px; margin: 8px 0; font-size: 13px; }
 .input-options input { width: auto; }
 .input-options small { color: #71809a; }
-.run-plan { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: #455779; font-size: 13px; }
-.run-plan input { width: auto; margin: 0; }
+.runner .run-plan { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: #455779; font-size: 13px; }
+.runner .run-plan input { width: auto; margin: 0; }
 .codex-approval { padding: 16px; margin: 14px 0; border: 1px solid #edc98e; border-radius: 10px; background: #fff8ea; font-size: 13px; }
 .codex-approval h4 { margin: 0 0 7px; color: #805315; }
 .codex-approval pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; background: white; border: 1px solid #eadcc4; border-radius: 7px; padding: 10px; }
