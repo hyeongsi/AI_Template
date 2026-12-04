@@ -21,8 +21,12 @@ import java.util.concurrent.*;
 @RequestMapping("/api/tasks/{taskId}/run")
 public class CodexRunController {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CodexRunController.class);
-    public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode, boolean plan, boolean commandApprovals) {}
-    public record FollowupRequest(String prompt, String threadId, boolean acknowledgeUncertain, boolean plan, boolean commandApprovals) {}
+    public record RunRequest(String cwd, boolean acknowledgeUncertain, String mode, boolean plan, boolean commandApprovals, Integer timeoutMinutes) {
+        public RunRequest(String cwd, boolean acknowledgeUncertain, String mode, boolean plan, boolean commandApprovals) { this(cwd, acknowledgeUncertain, mode, plan, commandApprovals, null); }
+    }
+    public record FollowupRequest(String prompt, String threadId, boolean acknowledgeUncertain, boolean plan, boolean commandApprovals, Integer timeoutMinutes) {
+        public FollowupRequest(String prompt, String threadId, boolean acknowledgeUncertain, boolean plan, boolean commandApprovals) { this(prompt, threadId, acknowledgeUncertain, plan, commandApprovals, null); }
+    }
     public record SaveRetryRequest(String runId) {}
     public record InputResponse(String token, Map<String, String> answers) {}
     public record InputView(String token, JsonNode questions) {}
@@ -31,7 +35,7 @@ public class CodexRunController {
     public record ApprovalView(String token, String command, String cwd, String reason, String itemCommand, String itemCwd, String rejectDecision, String type, JsonNode changes) {}
     private record PendingApproval(ApprovalView view, JsonNode requestId) {}
     public record Activity(String id, String type, String status) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes) {}
     static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
         volatile Process process;
@@ -46,12 +50,14 @@ public class CodexRunController {
         String lastMessageId;
         final String cwd, runId, startedAt, prompt, mode;
         final boolean plan, commandApprovals;
+        final int timeoutMinutes;
         final StringBuilder output = new StringBuilder();
         final LinkedHashMap<String, Activity> activities = new LinkedHashMap<>();
         final Map<String, JsonNode> approvalItems = new HashMap<>();
         Run(String cwd, String prompt, String threadId, String mode) { this(cwd, prompt, threadId, mode, false, false); }
-        Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.plan = plan; this.commandApprovals = commandApprovals; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); this.finalized = true; if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
+        Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals) { this(cwd, prompt, threadId, mode, plan, commandApprovals, 30); }
+        Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals, int timeoutMinutes) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.plan = plan; this.commandApprovals = commandApprovals; this.timeoutMinutes = timeoutMinutes; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.timeoutMinutes = view.timeoutMinutes() == null ? 5 : view.timeoutMinutes(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); this.finalized = true; if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
         synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining && !Boolean.TRUE.equals(outputTruncated)) { outputTruncated = true; revision++; } if (remaining > 0 && !value.isEmpty()) { output.append(value, 0, Math.min(remaining, value.length())); revision++; } }
         synchronized void appendMessageDelta(String itemId, String value) {
             if (value.isEmpty()) return;
@@ -62,7 +68,7 @@ public class CodexRunController {
             append(value);
         }
         synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) { if (!activity.equals(activities.put(activity.id(), activity))) revision++; } }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status)); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -107,7 +113,7 @@ public class CodexRunController {
         if (old != null && !old.finalized) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행을 저장하고 있습니다. 잠시 후 다시 시도하세요.");
         if (old != null && (old.status.equals("STARTING") || old.status.equals("RUNNING"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 실행 중인 작업입니다.");
         if (old != null && old.status.equals("UNKNOWN") && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행의 결과를 확인한 후 재실행을 선택하세요.");
-        var run = new Run(cwd.toString(), task.prompt(), null, mode, request.plan(), request.commandApprovals());
+        var run = new Run(cwd.toString(), task.prompt(), null, mode, request.plan(), request.commandApprovals(), timeoutMinutes(request.timeoutMinutes()));
         return queue(taskId, old, run);
     }
     @PostMapping("/followup") public synchronized RunView followup(@PathVariable String taskId, @RequestBody FollowupRequest input) {
@@ -122,8 +128,9 @@ public class CodexRunController {
         for (Run candidate : history.getOrDefault(taskId, List.of())) if (threadId != null && threadId.equals(candidate.threadId)) selected = candidate;
         if (selected == null || !("COMPLETED".equals(selected.status) || "FAILED".equals(selected.status) || "INTERRUPTED".equals(selected.status) || ("UNKNOWN".equals(selected.status) && input.acknowledgeUncertain())) || selected.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과를 확인한 대화에서만 이어서 보낼 수 있습니다.");
         requireSandboxReady(selected.mode);
-        return queue(taskId, latest, new Run(selected.cwd, input.prompt(), selected.threadId, selected.mode, input.plan(), input.commandApprovals()));
+        return queue(taskId, latest, new Run(selected.cwd, input.prompt(), selected.threadId, selected.mode, input.plan(), input.commandApprovals(), timeoutMinutes(input.timeoutMinutes())));
     }
+    static int timeoutMinutes(Integer value) { if (value == null) return 30; if (!Set.of(5, 15, 30, 60).contains(value)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 실행 시간입니다."); return value; }
     private void requireSandboxReady(String mode) {
         if (!mode.equals("workspace-write") || !System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return;
         JsonNode readiness = codex.sandboxReadiness();
@@ -140,7 +147,7 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false, null) : run.view();
     }
     @PostMapping("/retry-save") public synchronized RunView retrySave(@PathVariable String taskId, @RequestBody SaveRetryRequest request) {
         tasks.requireTask(taskId);
@@ -215,7 +222,7 @@ public class CodexRunController {
         return result;
     }
     private void execute(Run run, String prompt) {
-        ScheduledFuture<?> deadline = timer.schedule(() -> { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다. Codex 대화에서 결과를 확인하세요."; run.status = run.turnSent ? "UNKNOWN" : "FAILED"; if (run.process != null) run.process.destroyForcibly(); } }, 5, TimeUnit.MINUTES);
+        ScheduledFuture<?> deadline = timer.schedule(() -> { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다. Codex 대화에서 결과를 확인하세요."; run.status = run.turnSent ? "UNKNOWN" : "FAILED"; if (run.process != null) run.process.destroyForcibly(); } }, run.timeoutMinutes, TimeUnit.MINUTES);
         ScheduledFuture<?> checkpoint = timer.scheduleWithFixedDelay(() -> { try { checkpoint(run); } catch (IOException e) { log.warn("Codex response checkpoint failed; will retry", e); } }, 3, 3, TimeUnit.SECONDS);
         try {
             Process process = new ProcessBuilder(codex.findCodex(), "app-server").redirectError(ProcessBuilder.Redirect.DISCARD).start();

@@ -20,6 +20,7 @@ export default function TaskRunner({task}) {
   const [mode, setMode] = useState('read-only');
   const [plan, setPlan] = useState(false);
   const [commandApprovals, setCommandApprovals] = useState(false);
+  const [timeoutMinutes, setTimeoutMinutes] = useState(30);
   const [selectedConversation, setSelectedConversation] = useState(null);
   const pendingKey = 'ai-workspace:pending-send:' + task.id;
   const [uncertain, setUncertain] = useState(() => { try { return localStorage.getItem(pendingKey) === '1'; } catch { return false; } });
@@ -70,7 +71,7 @@ export default function TaskRunner({task}) {
   async function start(event) {
     event.preventDefault(); if (uncertain || loading || statusError) return; statusVersion.current++; setLoading(true); setError(''); rememberPending(true);
     try {
-      const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cwd, mode, plan, commandApprovals, acknowledgeUncertain:acknowledge})});
+      const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({cwd, mode, plan, commandApprovals, timeoutMinutes, acknowledgeUncertain:acknowledge})});
       if (!r.ok) { if ([400,404,409,422].includes(r.status)) rememberPending(false); throw new Error(r.status === 409 ? '이미 실행 중이거나 이전 실행을 확인해야 합니다.' : '실행 요청을 처리하지 못했습니다.'); }
       const result = await r.json(); applyRun(result); setSelectedConversation(null); setAcknowledge(false); rememberPending(false);
     } catch (e) { setError(e.message); refresh(); } finally { setLoading(false); }
@@ -80,7 +81,7 @@ export default function TaskRunner({task}) {
     statusVersion.current++;
     setLoading(true); setError(''); rememberPending(true);
     try {
-      const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run/followup', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:message, threadId:viewRun.threadId, plan, commandApprovals, acknowledgeUncertain:acknowledge})});
+      const r = await fetch('/api/tasks/' + encodeURIComponent(task.id) + '/run/followup', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:message, threadId:viewRun.threadId, plan, commandApprovals, timeoutMinutes, acknowledgeUncertain:acknowledge})});
       if (!r.ok) { if ([400,404,409,422].includes(r.status)) rememberPending(false); throw new Error(r.status === 409 ? '대화가 사용 중이거나 이전 실행이 정리 중입니다. 잠시 후 다시 시도하세요.' : r.status === 503 ? 'Windows 샌드박스 준비 상태를 확인하세요.' : '메시지 요청을 처리하지 못했습니다.'); }
       const result = await r.json(); updateDraft(viewRun.threadId, ''); applyRun(result); setSelectedConversation(null); setAcknowledge(false); rememberPending(false);
     } catch (e) { setError(e.message); refresh(); } finally { setLoading(false); }
@@ -106,7 +107,9 @@ export default function TaskRunner({task}) {
   const sandboxReady = readiness === 'ready' || readiness === 'notRequired';
   return <section className="runner">
     <div className="codex-heading"><div><h3>Codex와 대화</h3><p className="muted">작업별 별도 대화에서 맥락을 이어갑니다.</p></div><div className="run-controls"><span className="tag">{labels[viewRun.status] || viewRun.status}</span>{run.status === 'RUNNING' && <button type="button" className="secondary" disabled={run.interruptRequested} onClick={interrupt}>{run.interruptRequested ? '중지 요청 중…' : '응답 중지'}</button>}</div></div>
-    <p className="runner-note">{viewRun.threadId ? (viewRun.mode === 'workspace-write' ? '이 대화는 실험적인 작업 폴더 수정 모드입니다. 도구 환경에 따라 파일 변경이 실패할 수 있습니다.' : (viewRun.commandApprovals ? '이 대화는 읽기 전용 모드이며, 승인 시 제한이 달라질 수 있습니다.' : '이 대화는 읽기 전용 모드입니다.')) : '새 대화의 실행 권한을 선택하세요.'} 명령·파일 변경 승인 요청은 선택적으로 받을 수 있으며, 추가 경로·네트워크 등 다른 승인 요청은 거부됩니다. 각 응답은 최대 5분입니다.</p>
+    <p className="runner-note">{viewRun.threadId ? (viewRun.mode === 'workspace-write' ? '이 대화는 실험적인 작업 폴더 수정 모드입니다. 도구 환경에 따라 파일 변경이 실패할 수 있습니다.' : (viewRun.commandApprovals ? '이 대화는 읽기 전용 모드이며, 승인 시 제한이 달라질 수 있습니다.' : '이 대화는 읽기 전용 모드입니다.')) : '새 대화의 실행 권한을 선택하세요.'} 명령·파일 변경 승인 요청은 선택적으로 받을 수 있으며, 추가 경로·네트워크 등 다른 승인 요청은 거부됩니다.{running && run.timeoutMinutes && ` 현재 실행 제한: ${run.timeoutMinutes}분.`}</p>
+    <label htmlFor="run-timeout" className="run-timeout">다음 요청의 최대 실행 시간<select id="run-timeout" value={timeoutMinutes} disabled={running || loading} onChange={e => setTimeoutMinutes(Number(e.target.value))}>{[5, 15, 30, 60].map(minutes => <option key={minutes} value={minutes}>{minutes}분</option>)}</select></label>
+    <p className="runner-note">질문과 승인에 답하는 시간도 실행 시간에 포함됩니다.</p>
     <label className="run-plan"><input type="checkbox" checked={plan} disabled={running || loading} onChange={e => setPlan(e.target.checked)}/>다음 요청을 계획 모드로 진행 <span className="muted">계획과 질문 중심</span></label>
     <label className="run-plan"><input type="checkbox" checked={commandApprovals} disabled={running || loading} onChange={e => setCommandApprovals(e.target.checked)}/>다음 요청에서 Codex의 명령·파일 변경 승인 요청 받기</label>
     {commandApprovals && <p className="runner-note">Codex가 승인을 요청한 명령과 변경만 확인합니다. 샌드박스에서 허용된 명령은 승인 없이 실행될 수 있습니다.</p>}
