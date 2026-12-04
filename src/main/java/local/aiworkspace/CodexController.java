@@ -25,7 +25,7 @@ public class CodexController {
         return call("windowsSandbox/readiness", Map.of());
     }
     public record ChatMessage(String role, String text) {}
-    public record History(List<ChatMessage> messages, boolean hasMore) {}
+    public record History(List<ChatMessage> messages, boolean hasMore, String nextCursor) {}
     public record Availability(String status, String message) {}
 
     @PostMapping("/threads/{id}/availability") public Availability availability(@PathVariable String id) {
@@ -43,9 +43,12 @@ public class CodexController {
         boolean isWriterConflict() { return getMessage() != null && getMessage().contains("already has an active writer"); }
     }
 
-    @GetMapping("/threads/{id}/messages") public History messages(@PathVariable String id) {
+    @GetMapping("/threads/{id}/messages") public History messages(@PathVariable String id, @RequestParam(required = false) String cursor) {
         try { UUID.fromString(id); } catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 ID가 올바르지 않습니다."); }
-        return extractMessages(call("thread/turns/list", Map.of("threadId", id, "limit", 20, "itemsView", "full")));
+        if (cursor != null && (cursor.isBlank() || cursor.length() > 4096)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 위치가 올바르지 않습니다.");
+        Map<String, Object> params = new HashMap<>(Map.of("threadId", id, "limit", 20, "itemsView", "full", "sortDirection", "desc"));
+        if (cursor != null) params.put("cursor", cursor);
+        return extractMessages(call("thread/turns/list", params));
     }
     static History extractMessages(JsonNode data) {
         List<JsonNode> turns = new ArrayList<>(); data.path("data").forEach(turns::add); Collections.reverse(turns);
@@ -59,7 +62,8 @@ public class CodexController {
                 if (!texts.isEmpty()) messages.add(new ChatMessage("user", String.join("\n", texts)));
             }
         }
-        return new History(messages, !data.path("nextCursor").isNull() && !data.path("nextCursor").isMissingNode());
+        String nextCursor = data.path("nextCursor").isTextual() && !data.path("nextCursor").asText().isBlank() ? data.path("nextCursor").asText() : null;
+        return new History(messages, nextCursor != null, nextCursor);
     }
     private JsonNode call(String method, Map<String, Object> params) {
         Process process = null;

@@ -18,9 +18,11 @@ class CodexControllerTest {
           """);
         var history = CodexController.extractMessages(data);
         assertTrue(history.hasMore());
+        assertEquals("older", history.nextCursor());
         assertEquals(3, history.messages().size());
         assertEquals("첫 질문", history.messages().get(0).text());
         assertEquals("첫 응답", history.messages().get(1).text());
         assertEquals("두 번째 응답", history.messages().get(2).text());
+        assertFalse(CodexController.extractMessages(new ObjectMapper().readTree("{\"data\":[],\"nextCursor\":null}")).hasMore());
     }
 }
