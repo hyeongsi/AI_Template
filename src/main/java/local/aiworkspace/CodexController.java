@@ -17,8 +17,11 @@ public class CodexController {
     private final ObjectMapper mapper;
     public CodexController(ObjectMapper mapper) { this.mapper = mapper; }
 
-    @GetMapping("/threads") public JsonNode threads() {
-        return call("thread/list", Map.of("limit", 50, "modelProviders", List.of(), "sourceKinds", List.of("cli", "vscode", "appServer", "exec", "unknown")));
+    @GetMapping("/threads") public JsonNode threads(@RequestParam(required = false) String cursor) {
+        validateCursor(cursor);
+        Map<String, Object> params = new HashMap<>(Map.of("limit", 50, "modelProviders", List.of(), "sourceKinds", List.of("cli", "vscode", "appServer", "exec", "unknown")));
+        if (cursor != null) params.put("cursor", cursor);
+        return call("thread/list", params);
     }
     @GetMapping("/sandbox-readiness") public JsonNode sandboxReadiness() {
         if (!System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return mapper.createObjectNode().put("status", "notRequired");
@@ -45,10 +48,13 @@ public class CodexController {
 
     @GetMapping("/threads/{id}/messages") public History messages(@PathVariable String id, @RequestParam(required = false) String cursor) {
         try { UUID.fromString(id); } catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 ID가 올바르지 않습니다."); }
-        if (cursor != null && (cursor.isBlank() || cursor.length() > 4096)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 위치가 올바르지 않습니다.");
+        validateCursor(cursor);
         Map<String, Object> params = new HashMap<>(Map.of("threadId", id, "limit", 20, "itemsView", "full", "sortDirection", "desc"));
         if (cursor != null) params.put("cursor", cursor);
         return extractMessages(call("thread/turns/list", params));
+    }
+    private void validateCursor(String cursor) {
+        if (cursor != null && (cursor.isBlank() || cursor.length() > 4096)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 위치가 올바르지 않습니다.");
     }
     static History extractMessages(JsonNode data) {
         List<JsonNode> turns = new ArrayList<>(); data.path("data").forEach(turns::add); Collections.reverse(turns);

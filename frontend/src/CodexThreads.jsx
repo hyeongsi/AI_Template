@@ -11,10 +11,20 @@ export default function CodexThreads() {
       const response = await fetch('/api/codex/threads');
       if (!response.ok) throw new Error('Codex 대화를 불러오지 못했습니다. 설치 및 로그인 상태를 확인하세요.');
       const result = await response.json();
-      setState({loading:false, threads:result.data || [], error:''});
+      setState({loading:false, threads:result.data || [], nextCursor:result.nextCursor, error:''});
     } catch (e) { setState({loading:false, threads:[], error:e.message}); }
   }
   useEffect(() => { load(); }, []);
+  async function loadMoreThreads() {
+    if (!state.nextCursor || state.loadingMore) return;
+    setState(current => ({...current, loadingMore:true, moreError:''}));
+    try {
+      const response = await fetch('/api/codex/threads?cursor=' + encodeURIComponent(state.nextCursor));
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      setState(current => {const ids = new Set(current.threads.map(thread => thread.id)); return {...current, threads:[...current.threads, ...(data.data || []).filter(thread => !ids.has(thread.id))], nextCursor:data.nextCursor, loadingMore:false};});
+    } catch {setState(current => ({...current, loadingMore:false, moreError:'이전 대화 목록을 불러오지 못했습니다. 다시 시도하세요.'}));}
+  }
   useEffect(() => {
     const version = ++historyVersion.current;
     if (!selected) return;
@@ -38,5 +48,5 @@ export default function CodexThreads() {
     } catch { if (version === historyVersion.current) setHistory(current => ({...current, loadingMore:false, moreError:'이전 대화를 불러오지 못했습니다. 다시 시도하세요.'})); }
   }
   if (selected) return <section className="panel codex-panel"><button className="back" onClick={() => setSelected(null)}>← 대화 목록</button><h2>{selected.name || selected.preview || '제목 없는 대화'}</h2><p className="muted">대화 내용을 읽기 전용으로 보여줍니다. 요청 전송은 준비 중입니다.</p>{history.loading ? <p className="muted history-status">대화 내용을 불러오는 중…</p> : history.error ? <p className="codex-error" role="alert">{history.error}</p> : <div className="history">{history.nextCursor && <button type="button" className="secondary" disabled={history.loadingMore} onClick={loadOlder}>{history.loadingMore ? '불러오는 중…' : '이전 대화 더 보기'}</button>}{history.moreError && <p className="codex-error" role="alert">{history.moreError}</p>}{history.messages.length ? history.messages.map((m,i) => <article key={i} className={'message ' + m.role}><strong>{m.role === 'user' ? '나' : 'Codex'}</strong><p>{m.text}</p></article>) : <p className="muted">표시할 텍스트 메시지가 없습니다.</p>}</div>}</section>;
-  return <section className="panel codex-panel"><div className="codex-heading"><div><h2>Codex 대화</h2><p className="muted">이 컴퓨터에 저장된 최근 대화 최대 50개를 읽어옵니다.</p></div><button className="secondary" disabled={state.loading} onClick={load}>새로고침</button></div>{state.loading ? <p className="muted">대화를 불러오는 중…</p> : state.error ? <p className="codex-error" role="alert">{state.error}</p> : state.threads.length ? <div className="codex-list">{state.threads.map(t => <button className="codex-item" key={t.id} onClick={() => setSelected(t)}><strong>{t.name || t.preview || '제목 없는 대화'}</strong><small>{t.cwd || '작업 경로 정보 없음'}</small></button>)}</div> : <p className="muted">조회된 대화가 없습니다.</p>}</section>;
+  return <section className="panel codex-panel"><div className="codex-heading"><div><h2>Codex 대화</h2><p className="muted">이 컴퓨터에 저장된 대화를 50개씩 읽어옵니다.</p></div><button className="secondary" disabled={state.loading || state.loadingMore} onClick={load}>새로고침</button></div>{state.loading ? <p className="muted">대화를 불러오는 중…</p> : state.error ? <p className="codex-error" role="alert">{state.error}</p> : state.threads.length ? <><div className="codex-list">{state.threads.map(t => <button className="codex-item" key={t.id} onClick={() => setSelected(t)}><strong>{t.name || t.preview || '제목 없는 대화'}</strong><small>{t.cwd || '작업 경로 정보 없음'}</small></button>)}</div>{state.moreError && <p className="codex-error" role="alert">{state.moreError}</p>}{state.nextCursor && <button type="button" className="secondary" disabled={state.loadingMore} onClick={loadMoreThreads}>{state.loadingMore ? '불러오는 중…' : '이전 대화 목록 더 보기'}</button>}</> : <p className="muted">조회된 대화가 없습니다.</p>}</section>;
 }
