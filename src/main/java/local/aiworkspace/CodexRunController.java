@@ -35,7 +35,7 @@ public class CodexRunController {
     public record ApprovalView(String token, String command, String cwd, String reason, String itemCommand, String itemCwd, String rejectDecision, String type, JsonNode changes) {}
     private record PendingApproval(ApprovalView view, JsonNode requestId) {}
     public record Activity(String id, String type, String status) {}
-    public record CommandDetail(String id, String command, String cwd, Integer exitCode, boolean truncated) {}
+    public record CommandDetail(String id, String command, String cwd, Integer exitCode, boolean truncated, String output, boolean outputTruncated) {}
     public record RunSummary(String status, boolean finalizing, boolean waitingInput, boolean waitingApproval, boolean saveWarning, int failedTools, int rejectedRequests) {}
     public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes) {}
     static class Run {
@@ -79,7 +79,16 @@ public class CodexRunController {
             String cwd = item.path("cwd").isTextual() ? item.path("cwd").asText() : previous == null ? "" : previous.cwd();
             boolean truncated = command.length() > 4000 || cwd.length() > 1024 || (previous != null && previous.truncated());
             Integer exitCode = item.path("exitCode").isIntegralNumber() && item.path("exitCode").canConvertToInt() ? Integer.valueOf(item.path("exitCode").asInt()) : previous == null ? null : previous.exitCode();
-            commandDetails.put(id, new CommandDetail(id, command.substring(0, Math.min(command.length(), 4000)), cwd.substring(0, Math.min(cwd.length(), 1024)), exitCode, truncated));
+            String output = previous == null ? "" : previous.output();
+            if (item.path("aggregatedOutput").isTextual() && !item.path("aggregatedOutput").asText().isEmpty()) output = item.path("aggregatedOutput").asText();
+            boolean outputTruncated = output.length() > 20_000 || (previous != null && previous.outputTruncated());
+            commandDetails.put(id, new CommandDetail(id, command.substring(0, Math.min(command.length(), 4000)), cwd.substring(0, Math.min(cwd.length(), 1024)), exitCode, truncated, output.substring(Math.max(0, output.length() - 20_000)), outputTruncated));
+        }
+        synchronized void appendCommandOutput(String id, String delta) {
+            CommandDetail previous = commandDetails.get(id);
+            if (previous == null || delta.isEmpty()) return;
+            String output = previous.output() + delta;
+            commandDetails.put(id, new CommandDetail(id, previous.command(), previous.cwd(), previous.exitCode(), previous.truncated(), output.substring(Math.max(0, output.length() - 20_000)), previous.outputTruncated() || output.length() > 20_000));
         }
         synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes); }
     }
@@ -287,6 +296,8 @@ public class CodexRunController {
                         if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) run.status = "RUNNING";
                     } else if (event.path("method").asText().equals("item/agentMessage/delta")) {
                         run.appendMessageDelta(event.path("params").path("itemId").asText(null), event.path("params").path("delta").asText(""));
+                    } else if (event.path("method").asText().equals("item/commandExecution/outputDelta")) {
+                        run.appendCommandOutput(event.path("params").path("itemId").asText(""), event.path("params").path("delta").asText(""));
                     } else if (activityFrom(event) != null) {
                         JsonNode item = event.path("params").path("item");
                         if (event.path("method").asText().equals("item/started") && Set.of("commandExecution", "fileChange").contains(item.path("type").asText()) && run.approvalItems.size() < 200) run.approvalItems.put(item.path("id").asText(), item.deepCopy());
