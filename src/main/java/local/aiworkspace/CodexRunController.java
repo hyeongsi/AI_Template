@@ -35,6 +35,7 @@ public class CodexRunController {
     public record ApprovalView(String token, String command, String cwd, String reason, String itemCommand, String itemCwd, String rejectDecision, String type, JsonNode changes) {}
     private record PendingApproval(ApprovalView view, JsonNode requestId) {}
     public record Activity(String id, String type, String status) {}
+    public record RunSummary(String status, boolean finalizing, boolean waitingInput, boolean waitingApproval, boolean saveWarning, int failedTools, int rejectedRequests) {}
     public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes) {}
     static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
@@ -78,6 +79,11 @@ public class CodexRunController {
     private final TaskController tasks;
     private final CodexController codex;
     private final Path file;
+    Map<String, RunSummary> summaries() {
+        Map<String, RunSummary> result = new HashMap<>();
+        runs.forEach((id, run) -> result.put(id, new RunSummary(run.status, !run.finalized && !Set.of("STARTING", "RUNNING").contains(run.status), inputView(run) != null, approvalView(run) != null, run.saveWarning, run.failedTools, run.rejectedRequests)));
+        return result;
+    }
     public CodexRunController(ObjectMapper mapper, TaskController tasks, CodexController codex, @Value("${workspace.data-dir:data}") String dataDir) throws IOException {
         this.mapper = mapper; this.tasks = tasks; this.codex = codex; this.file = Path.of(dataDir, "runs.json");
         if (Files.exists(file)) {

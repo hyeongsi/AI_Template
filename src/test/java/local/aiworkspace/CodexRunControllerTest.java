@@ -10,6 +10,24 @@ import static org.mockito.Mockito.*;
 
 class CodexRunControllerTest {
     @TempDir Path directory;
+    @Test void summarizesPendingInputWithoutExposingItsContents() throws Exception {
+        var mapper = new ObjectMapper();
+        var runner = new CodexRunController(mapper, new TaskController(mapper, directory.toString()), mock(CodexController.class), directory.toString());
+        var run = new CodexRunController.Run(directory.toString(), "private prompt", "thread", "read-only");
+        run.status = "RUNNING"; run.turnId = "turn";
+        try {
+            var field = CodexRunController.class.getDeclaredField("runs"); field.setAccessible(true);
+            @SuppressWarnings("unchecked") var runs = (java.util.Map<String, CodexRunController.Run>) field.get(runner);
+            runs.put("task", run);
+            assertTrue(runner.registerInput(run, mapper.readTree("{\"id\":1,\"params\":{\"threadId\":\"thread\",\"turnId\":\"turn\",\"questions\":[{\"id\":\"q\",\"question\":\"private question\"}]}}")));
+            var summary = runner.summaries().get("task");
+            assertTrue(summary.waitingInput());
+            assertFalse(summary.waitingApproval());
+            assertFalse(mapper.writeValueAsString(summary).contains("private"));
+            run.status = "COMPLETED";
+            assertFalse(runner.summaries().get("task").waitingInput());
+        } finally { runner.shutdown(); }
+    }
     @Test void validatesAndRestoresPerTurnTimeout() throws Exception {
         assertEquals(30, CodexRunController.timeoutMinutes(null));
         assertEquals(60, CodexRunController.timeoutMinutes(60));
