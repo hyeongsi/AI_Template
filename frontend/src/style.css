@@ -26,6 +26,8 @@
 .card-actions { display: flex; gap: 8px; }
 .output-notice { padding: 10px 12px; border-radius: 8px; background: #fff5e8; color: #805315; font-size: 12px; }
 .task-search-label { display: block; margin-bottom: 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
+#task-status-filter { margin-top: 0; }
+#task-search { margin-bottom: 14px; }
 .section-title .task-actions { margin-top: 0; }
 .secondary:disabled { opacity: .5; cursor: not-allowed; }
 .run-timeout { display: flex; align-items: center; gap: 12px; color: #4e5e74; font-size: 13px; font-weight: 700; margin: 14px 0; }

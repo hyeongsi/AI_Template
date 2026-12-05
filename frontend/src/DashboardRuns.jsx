@@ -20,5 +20,5 @@ export default function DashboardRuns({onOpen}) {
     return () => {stopped = true; clearTimeout(timer); controller.abort();};
   }, []);
   const {active, attention} = runCounts(runs || []);
-  return <button type="button" onClick={onOpen}><span>◷</span><strong>{failed ? '상태 확인 실패' : runs ? `${active}건 진행 중` : '확인 중'}</strong><small>{failed ? '작업 관리에서 다시 확인' : runs ? `확인 필요 ${attention}건 · 작업 관리 열기` : 'Codex 작업 상태'}</small></button>;
+  return <button type="button" onClick={() => onOpen(failed || !runs ? 'all' : attention ? 'attention' : active ? 'active' : 'all')}><span>◷</span><strong>{failed ? '상태 확인 실패' : runs ? `${active}건 진행 중` : '확인 중'}</strong><small>{failed ? '작업 관리에서 다시 확인' : runs ? `확인 필요 ${attention}건 · 작업 관리 열기` : 'Codex 작업 상태'}</small></button>;
 }
