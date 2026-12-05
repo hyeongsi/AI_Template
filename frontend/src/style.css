@@ -19,6 +19,7 @@
 .chat-activity { margin: .6rem 0; color: #536279; font-size: .85rem; }
 .chat-activity summary { cursor: pointer; }
 .chat-activity ul { margin: .4rem 0; padding-left: 1.4rem; }
+.chat-activity pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; padding: 10px; background: #f7f8fb; border: 1px solid #e8ecf3; border-radius: 8px; }
 .output-notice { padding: 10px 12px; border-radius: 8px; background: #fff5e8; color: #805315; font-size: 12px; }
 .task-search-label { display: block; margin-bottom: 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 .secondary:disabled { opacity: .5; cursor: not-allowed; }

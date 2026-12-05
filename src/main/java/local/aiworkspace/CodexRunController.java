@@ -35,6 +35,7 @@ public class CodexRunController {
     public record ApprovalView(String token, String command, String cwd, String reason, String itemCommand, String itemCwd, String rejectDecision, String type, JsonNode changes) {}
     private record PendingApproval(ApprovalView view, JsonNode requestId) {}
     public record Activity(String id, String type, String status) {}
+    public record CommandDetail(String id, String command, String cwd, Integer exitCode, boolean truncated) {}
     public record RunSummary(String status, boolean finalizing, boolean waitingInput, boolean waitingApproval, boolean saveWarning, int failedTools, int rejectedRequests) {}
     public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes) {}
     static class Run {
@@ -54,6 +55,7 @@ public class CodexRunController {
         final int timeoutMinutes;
         final StringBuilder output = new StringBuilder();
         final LinkedHashMap<String, Activity> activities = new LinkedHashMap<>();
+        final Map<String, CommandDetail> commandDetails = new LinkedHashMap<>();
         final Map<String, JsonNode> approvalItems = new HashMap<>();
         Run(String cwd, String prompt, String threadId, String mode) { this(cwd, prompt, threadId, mode, false, false); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals) { this(cwd, prompt, threadId, mode, plan, commandApprovals, 30); }
@@ -69,6 +71,16 @@ public class CodexRunController {
             append(value);
         }
         synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) { if (!activity.equals(activities.put(activity.id(), activity))) revision++; } }
+        synchronized void commandDetail(JsonNode item) {
+            String id = item.path("id").asText();
+            if (id.isBlank() || !item.path("type").asText().equals("commandExecution") || (!commandDetails.containsKey(id) && commandDetails.size() >= 200)) return;
+            CommandDetail previous = commandDetails.get(id);
+            String command = item.path("command").isTextual() ? item.path("command").asText() : previous == null ? "" : previous.command();
+            String cwd = item.path("cwd").isTextual() ? item.path("cwd").asText() : previous == null ? "" : previous.cwd();
+            boolean truncated = command.length() > 4000 || cwd.length() > 1024 || (previous != null && previous.truncated());
+            Integer exitCode = item.path("exitCode").isIntegralNumber() && item.path("exitCode").canConvertToInt() ? Integer.valueOf(item.path("exitCode").asInt()) : previous == null ? null : previous.exitCode();
+            commandDetails.put(id, new CommandDetail(id, command.substring(0, Math.min(command.length(), 4000)), cwd.substring(0, Math.min(cwd.length(), 1024)), exitCode, truncated));
+        }
         synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
@@ -147,6 +159,7 @@ public class CodexRunController {
         records.add(run);
         runs.put(taskId, run);
         try { persist(); } catch (IOException e) { records.remove(records.size() - 1); if (records.isEmpty()) history.remove(taskId); if (old == null) runs.remove(taskId); else runs.put(taskId, old); throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "실행 상태를 저장하지 못했습니다."); }
+        if (old != null) synchronized (old) { old.commandDetails.clear(); }
         workers.submit(() -> execute(run, run.prompt));
         return run.view();
     }
@@ -227,6 +240,12 @@ public class CodexRunController {
         Collections.reverse(result);
         return result;
     }
+    @GetMapping("/command-details") public ResponseEntity<List<CommandDetail>> commandDetails(@PathVariable String taskId, @RequestParam String runId) {
+        tasks.requireTask(taskId);
+        Run run = runs.get(taskId);
+        if (run == null || !run.runId.equals(runId)) throw new ResponseStatusException(HttpStatus.CONFLICT, "실행이 변경되었습니다.");
+        synchronized (run) { return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(List.copyOf(run.commandDetails.values())); }
+    }
     private void execute(Run run, String prompt) {
         ScheduledFuture<?> deadline = timer.schedule(() -> { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다. Codex 대화에서 결과를 확인하세요."; run.status = run.turnSent ? "UNKNOWN" : "FAILED"; if (run.process != null) run.process.destroyForcibly(); } }, run.timeoutMinutes, TimeUnit.MINUTES);
         ScheduledFuture<?> checkpoint = timer.scheduleWithFixedDelay(() -> { try { checkpoint(run); } catch (IOException e) { log.warn("Codex response checkpoint failed; will retry", e); } }, 3, 3, TimeUnit.SECONDS);
@@ -272,6 +291,7 @@ public class CodexRunController {
                         JsonNode item = event.path("params").path("item");
                         if (event.path("method").asText().equals("item/started") && Set.of("commandExecution", "fileChange").contains(item.path("type").asText()) && run.approvalItems.size() < 200) run.approvalItems.put(item.path("id").asText(), item.deepCopy());
                         run.activity(activityFrom(event));
+                        run.commandDetail(item);
                         if (isFailedToolEvent(event)) run.failedTools++;
                     } else if (event.path("method").asText().equals("turn/completed")) {
                         String status = event.path("params").path("turn").path("status").asText();

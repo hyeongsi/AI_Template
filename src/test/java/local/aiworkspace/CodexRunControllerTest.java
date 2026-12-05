@@ -10,6 +10,29 @@ import static org.mockito.Mockito.*;
 
 class CodexRunControllerTest {
     @TempDir Path directory;
+    @Test void commandDetailsAreBoundedAndNotIncludedInSavedHistory() throws Exception {
+        var mapper = new ObjectMapper();
+        var run = new CodexRunController.Run(directory.toString(), "prompt", "thread", "read-only");
+        var started = mapper.createObjectNode().put("id", "cmd").put("type", "commandExecution").put("command", "secret-" + "x".repeat(4000)).put("cwd", directory.toString());
+        run.commandDetail(started);
+        run.commandDetail(mapper.readTree("{\"id\":\"cmd\",\"type\":\"commandExecution\",\"exitCode\":2}"));
+        var detail = run.commandDetails.get("cmd");
+        assertEquals(4000, detail.command().length());
+        assertTrue(detail.truncated());
+        assertEquals(2, detail.exitCode());
+        assertFalse(mapper.writeValueAsString(run.view()).contains("secret-"));
+        assertFalse(mapper.writeValueAsString(run.view()).contains("commandDetails"));
+        var tasks = new TaskController(mapper, directory.toString());
+        var task = tasks.create(new TaskController.Task(null, "test", null, "prompt", null, null, null, null));
+        var runner = new CodexRunController(mapper, tasks, mock(CodexController.class), directory.toString());
+        try {
+            var field = CodexRunController.class.getDeclaredField("runs"); field.setAccessible(true);
+            @SuppressWarnings("unchecked") var runs = (java.util.Map<String, CodexRunController.Run>) field.get(runner);
+            runs.put(task.id(), run);
+            assertTrue(runner.commandDetails(task.id(), run.runId).getHeaders().getCacheControl().contains("no-store"));
+            assertThrows(ResponseStatusException.class, () -> runner.commandDetails(task.id(), "stale"));
+        } finally { runner.shutdown(); }
+    }
     @Test void summarizesPendingInputWithoutExposingItsContents() throws Exception {
         var mapper = new ObjectMapper();
         var runner = new CodexRunController(mapper, new TaskController(mapper, directory.toString()), mock(CodexController.class), directory.toString());
