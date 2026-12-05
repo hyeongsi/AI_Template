@@ -2,9 +2,17 @@ package local.aiworkspace;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.server.ResponseStatusException;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CodexControllerTest {
+    @Test void appliesTitleSearchAndCursorToTheSameQuery() {
+        var params = CodexController.threadListParams("next", "  Report  ");
+        assertEquals("Report", params.get("searchTerm"));
+        assertEquals("next", params.get("cursor"));
+        assertFalse(CodexController.threadListParams(null, "  ").containsKey("searchTerm"));
+        assertThrows(ResponseStatusException.class, () -> CodexController.threadListParams(null, "x".repeat(201)));
+    }
     @Test void identifiesWriterConflictsWithoutMistakingOtherErrors() {
         assertTrue(new CodexController.RpcFailure("thread 123 already has an active writer").isWriterConflict());
         assertFalse(new CodexController.RpcFailure("network unavailable").isWriterConflict());

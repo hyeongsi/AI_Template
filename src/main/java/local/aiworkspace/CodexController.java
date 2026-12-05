@@ -17,11 +17,18 @@ public class CodexController {
     private final ObjectMapper mapper;
     public CodexController(ObjectMapper mapper) { this.mapper = mapper; }
 
-    @GetMapping("/threads") public JsonNode threads(@RequestParam(required = false) String cursor) {
+    @GetMapping("/threads") public JsonNode threads(@RequestParam(required = false) String cursor, @RequestParam(required = false) String search) {
+        return call("thread/list", threadListParams(cursor, search));
+    }
+    static Map<String, Object> threadListParams(String cursor, String search) {
         validateCursor(cursor);
         Map<String, Object> params = new HashMap<>(Map.of("limit", 50, "modelProviders", List.of(), "sourceKinds", List.of("cli", "vscode", "appServer", "exec", "unknown")));
         if (cursor != null) params.put("cursor", cursor);
-        return call("thread/list", params);
+        if (search != null && !search.isBlank()) {
+            if (search.length() > 200) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "검색어는 200자 이하여야 합니다.");
+            params.put("searchTerm", search.trim());
+        }
+        return params;
     }
     @GetMapping("/sandbox-readiness") public JsonNode sandboxReadiness() {
         if (!System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return mapper.createObjectNode().put("status", "notRequired");
@@ -56,7 +63,7 @@ public class CodexController {
         if (cursor != null) params.put("cursor", cursor);
         return extractMessages(call("thread/turns/list", params));
     }
-    private void validateCursor(String cursor) {
+    private static void validateCursor(String cursor) {
         if (cursor != null && (cursor.isBlank() || cursor.length() > 4096)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 위치가 올바르지 않습니다.");
     }
     static History extractMessages(JsonNode data) {
