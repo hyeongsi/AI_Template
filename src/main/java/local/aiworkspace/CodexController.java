@@ -102,21 +102,31 @@ public class CodexController {
     String findCodex() throws IOException, InterruptedException {
         if (!System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return "codex";
         Process where = new ProcessBuilder("where.exe", "codex").redirectError(ProcessBuilder.Redirect.DISCARD).start();
-        List<String> paths;
-        try (var reader = where.inputReader(StandardCharsets.UTF_8)) { paths = reader.lines().toList(); }
-        where.waitFor(3, TimeUnit.SECONDS);
+        List<String> paths = readLookupOutput(where, 3);
         Optional<String> onPath = paths.stream().filter(p -> p.toLowerCase(Locale.ROOT).contains("windowsapps") && p.toLowerCase(Locale.ROOT).endsWith("codex.exe") && Files.isRegularFile(Path.of(p))).findFirst();
         if (onPath.isPresent()) return onPath.get();
         // A running server can retain an obsolete PATH after the desktop package updates.
         Process packageQuery = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-AppxPackage -Name 'OpenAI.Codex').InstallLocation").redirectError(ProcessBuilder.Redirect.DISCARD).start();
-        if (!packageQuery.waitFor(10, TimeUnit.SECONDS)) { packageQuery.destroyForcibly(); throw new CodexLookupFailure("Codex package lookup timed out"); }
-        try (var reader = packageQuery.inputReader(StandardCharsets.UTF_8)) {
-            for (String location : reader.lines().filter(line -> !line.isBlank()).toList()) {
-                Path executable = Path.of(location.trim(), "app", "resources", "codex.exe");
-                if (Files.isRegularFile(executable)) return executable.toString();
-            }
+        for (String location : readLookupOutput(packageQuery, 10)) {
+            if (location.isBlank()) continue;
+            Path executable = Path.of(location.trim(), "app", "resources", "codex.exe");
+            if (Files.isRegularFile(executable)) return executable.toString();
         }
         throw new CodexLookupFailure("Codex desktop executable not found");
+    }
+    static List<String> readLookupOutput(Process process, long timeoutSeconds) throws IOException, InterruptedException {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<List<String>> output = executor.submit(() -> {
+            try (var reader = process.inputReader(StandardCharsets.UTF_8)) {
+                List<String> lines = reader.lines().toList();
+                process.waitFor();
+                return lines;
+            }
+        });
+        try { return output.get(timeoutSeconds, TimeUnit.SECONDS); }
+        catch (TimeoutException e) { throw new CodexLookupFailure("Codex executable lookup timed out"); }
+        catch (ExecutionException e) { throw new IOException("Codex executable lookup failed", e.getCause()); }
+        finally { if (process.isAlive()) process.destroyForcibly(); output.cancel(true); executor.shutdownNow(); }
     }
     private JsonNode query(Process process, String method, Map<String, Object> params) throws IOException {
         try (var writer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
