@@ -37,7 +37,7 @@ public class CodexRunController {
     public record Activity(String id, String type, String status) {}
     public record CommandDetail(String id, String command, String cwd, Integer exitCode, boolean truncated, String output, boolean outputTruncated) {}
     public record RunSummary(String status, boolean finalizing, boolean waitingInput, boolean waitingApproval, boolean saveWarning, int failedTools, int rejectedRequests) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes, String finalAnswer, boolean finalAnswerTruncated) {}
     static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
         volatile Process process;
@@ -48,6 +48,8 @@ public class CodexRunController {
         volatile PendingInput pendingInput;
         volatile PendingApproval pendingApproval;
         Boolean outputTruncated = false;
+        String finalAnswer;
+        boolean finalAnswerTruncated;
         long revision, checkpointedRevision;
         String lastMessageId;
         final String cwd, runId, startedAt, prompt, mode;
@@ -60,7 +62,7 @@ public class CodexRunController {
         Run(String cwd, String prompt, String threadId, String mode) { this(cwd, prompt, threadId, mode, false, false); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals) { this(cwd, prompt, threadId, mode, plan, commandApprovals, 30); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals, int timeoutMinutes) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.plan = plan; this.commandApprovals = commandApprovals; this.timeoutMinutes = timeoutMinutes; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.timeoutMinutes = view.timeoutMinutes() == null ? 5 : view.timeoutMinutes(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); this.finalized = true; if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.timeoutMinutes = view.timeoutMinutes() == null ? 5 : view.timeoutMinutes(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); this.finalAnswer = view.finalAnswer(); this.finalAnswerTruncated = view.finalAnswerTruncated(); this.finalized = true; if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
         synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining && !Boolean.TRUE.equals(outputTruncated)) { outputTruncated = true; revision++; } if (remaining > 0 && !value.isEmpty()) { output.append(value, 0, Math.min(remaining, value.length())); revision++; } }
         synchronized void appendMessageDelta(String itemId, String value) {
             if (value.isEmpty()) return;
@@ -69,6 +71,13 @@ public class CodexRunController {
                 lastMessageId = itemId;
             }
             append(value);
+        }
+        synchronized void captureFinalMessage(JsonNode item) {
+            if (!"agentMessage".equals(item.path("type").asText()) || !"final_answer".equals(item.path("phase").asText()) || !item.path("text").isTextual() || item.path("text").asText().isBlank()) return;
+            String text = item.path("text").asText();
+            finalAnswerTruncated = text.length() > 100_000;
+            finalAnswer = text.substring(0, Math.min(text.length(), 100_000));
+            revision++;
         }
         synchronized void activity(Activity activity) { if (activities.containsKey(activity.id()) || activities.size() < 200) { if (!activity.equals(activities.put(activity.id(), activity))) revision++; } }
         synchronized void commandDetail(JsonNode item) {
@@ -90,7 +99,7 @@ public class CodexRunController {
             String output = previous.output() + delta;
             commandDetails.put(id, new CommandDetail(id, previous.command(), previous.cwd(), previous.exitCode(), previous.truncated(), output.substring(Math.max(0, output.length() - 20_000)), previous.outputTruncated() || output.length() > 20_000));
         }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes, finalAnswer, finalAnswerTruncated); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -175,7 +184,7 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false, null) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false, null, null, false) : run.view();
     }
     @PostMapping("/retry-save") public synchronized RunView retrySave(@PathVariable String taskId, @RequestBody SaveRetryRequest request) {
         tasks.requireTask(taskId);
@@ -298,6 +307,8 @@ public class CodexRunController {
                         run.appendMessageDelta(event.path("params").path("itemId").asText(null), event.path("params").path("delta").asText(""));
                     } else if (event.path("method").asText().equals("item/commandExecution/outputDelta")) {
                         run.appendCommandOutput(event.path("params").path("itemId").asText(""), event.path("params").path("delta").asText(""));
+                    } else if (event.path("method").asText().equals("item/completed") && event.path("params").path("item").path("type").asText().equals("agentMessage")) {
+                        run.captureFinalMessage(event.path("params").path("item"));
                     } else if (activityFrom(event) != null) {
                         JsonNode item = event.path("params").path("item");
                         if (event.path("method").asText().equals("item/started") && Set.of("commandExecution", "fileChange").contains(item.path("type").asText()) && run.approvalItems.size() < 200) run.approvalItems.put(item.path("id").asText(), item.deepCopy());
