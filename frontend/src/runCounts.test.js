@@ -10,10 +10,11 @@ test('counts active runs and distinct runs needing attention', () => {
     {status:'FAILED'},
     {status:'UNKNOWN'},
     {status:'COMPLETED', saveWarning:true},
+    {status:'RUNNING', steerUncertain:true},
     {status:'INTERRUPTED'},
     {status:'COMPLETED'},
   ];
-  assert.deepEqual(runCounts(runs), {active:2, attention:5});
+  assert.deepEqual(runCounts(runs), {active:3, attention:6});
   assert.deepEqual(runCounts([]), {active:0, attention:0});
   assert.equal(isActiveRun(null), false);
   assert.equal(needsAttention(undefined), false);

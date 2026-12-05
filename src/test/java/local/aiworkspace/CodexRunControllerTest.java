@@ -30,6 +30,7 @@ class CodexRunControllerTest {
             assertEquals("turn/steer", sent.path("method").asText());
             assertEquals("turn", sent.path("params").path("expectedTurnId").asText());
             assertEquals("PENDING", mapper.readTree(directory.resolve("runs.json").toFile()).path(task.id()).get(0).path("steers").get(0).path("status").asText());
+            assertFalse(runner.summaries().get(task.id()).steerUncertain());
             assertTrue(runner.handleSteerResponse(run, mapper.readTree("{\"id\":" + sent.path("id").asLong() + ",\"result\":{\"turnId\":\"turn\"}}")));
             assertEquals("ACCEPTED", future.get(2, java.util.concurrent.TimeUnit.SECONDS).steers().get(0).status());
             var next = executor.submit(() -> runner.steer(task.id(), new CodexRunController.SteerRequest(run.runId, "확인되지 않은 요청")));
@@ -38,6 +39,8 @@ class CodexRunControllerTest {
             assertTrue(runner.handleSteerResponse(run, mapper.readTree("{\"id\":" + second.path("id").asLong() + ",\"result\":{}}")));
             assertThrows(java.util.concurrent.ExecutionException.class, () -> next.get(2, java.util.concurrent.TimeUnit.SECONDS));
             assertEquals("UNKNOWN", run.view().steers().get(1).status());
+            assertTrue(runner.summaries().get(task.id()).steerUncertain());
+            assertFalse(mapper.writeValueAsString(runner.summaries().get(task.id())).contains("확인되지 않은 요청"));
             assertThrows(ResponseStatusException.class, () -> runner.steer(task.id(), new CodexRunController.SteerRequest(run.runId, "중복")));
             assertTrue(runner.handleSteerResponse(run, mapper.readTree("{\"id\":" + second.path("id").asLong() + ",\"error\":{\"message\":\"late\"}}")));
             var restored = new CodexRunController.Run(mapper.readValue(mapper.writeValueAsString(run.view()), CodexRunController.RunView.class));

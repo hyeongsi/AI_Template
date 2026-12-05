@@ -7,6 +7,7 @@ import {isActiveRun, needsAttention} from './runCounts';
 function statusLabel(run) {
   if (!run) return '작업 초안';
   if (run.saveWarning) return '저장 확인 필요';
+  if (run.steerUncertain) return '추가 지시 확인 필요';
   if (run.waitingApproval) return '승인 대기';
   if (run.waitingInput) return '답변 대기';
   if (run.finalizing) return '결과 저장 중';

@@ -39,7 +39,7 @@ public class CodexRunController {
     private record PendingApproval(ApprovalView view, JsonNode requestId) {}
     public record Activity(String id, String type, String status) {}
     public record CommandDetail(String id, String command, String cwd, Integer exitCode, boolean truncated, String output, boolean outputTruncated) {}
-    public record RunSummary(String status, boolean finalizing, boolean waitingInput, boolean waitingApproval, boolean saveWarning, int failedTools, int rejectedRequests) {}
+    public record RunSummary(String status, boolean finalizing, boolean waitingInput, boolean waitingApproval, boolean saveWarning, int failedTools, int rejectedRequests, boolean steerUncertain) {}
     public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes, String finalAnswer, boolean finalAnswerTruncated, List<SteerMessage> steers) {}
     static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
@@ -118,7 +118,7 @@ public class CodexRunController {
     private final Path file;
     Map<String, RunSummary> summaries() {
         Map<String, RunSummary> result = new HashMap<>();
-        runs.forEach((id, run) -> result.put(id, new RunSummary(run.status, !run.finalized && !Set.of("STARTING", "RUNNING").contains(run.status), inputView(run) != null, approvalView(run) != null, run.saveWarning, run.failedTools, run.rejectedRequests)));
+        runs.forEach((id, run) -> result.put(id, new RunSummary(run.status, !run.finalized && !Set.of("STARTING", "RUNNING").contains(run.status), inputView(run) != null, approvalView(run) != null, run.saveWarning, run.failedTools, run.rejectedRequests, hasUnknownSteer(run))));
         return result;
     }
     public CodexRunController(ObjectMapper mapper, TaskController tasks, CodexController codex, @Value("${workspace.data-dir:data}") String dataDir) throws IOException {
@@ -178,6 +178,7 @@ public class CodexRunController {
     }
     static int timeoutMinutes(Integer value) { if (value == null) return 30; if (!Set.of(5, 15, 30, 60).contains(value)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 실행 시간입니다."); return value; }
     static boolean hasUncertainSteer(Run run) { synchronized (run) { return run.steers.stream().anyMatch(steer -> "UNKNOWN".equals(steer.status()) || "PENDING".equals(steer.status())); } }
+    static boolean hasUnknownSteer(Run run) { synchronized (run) { return run.steers.stream().anyMatch(steer -> "UNKNOWN".equals(steer.status())); } }
     private void requireSandboxReady(String mode) {
         if (!mode.equals("workspace-write") || !System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return;
         JsonNode readiness = codex.sandboxReadiness();
