@@ -28,6 +28,7 @@
 .task-search-label { display: block; margin-bottom: 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 #task-status-filter { margin-top: 0; }
 #task-search { margin-bottom: 14px; }
+.thread-search-label { display: block; margin: 18px 0 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 .section-title .task-actions { margin-top: 0; }
 .secondary:disabled { opacity: .5; cursor: not-allowed; }
 .run-timeout { display: flex; align-items: center; gap: 12px; color: #4e5e74; font-size: 13px; font-weight: 700; margin: 14px 0; }
