@@ -21,6 +21,8 @@
 .chat-activity ul { margin: .4rem 0; padding-left: 1.4rem; }
 .chat-activity pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; padding: 10px; background: #f7f8fb; border: 1px solid #e8ecf3; border-radius: 8px; }
 .steer-message small { display: block; color: #647493; margin-top: 5px; }
+.template-preview { margin-top: 14px; }
+.template-preview .task-prompt { max-height: 240px; overflow: auto; }
 .output-notice { padding: 10px 12px; border-radius: 8px; background: #fff5e8; color: #805315; font-size: 12px; }
 .task-search-label { display: block; margin-bottom: 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 .section-title .task-actions { margin-top: 0; }
