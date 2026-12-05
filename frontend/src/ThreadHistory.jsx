@@ -1,8 +1,10 @@
 import React, {useEffect, useRef, useState} from 'react';
+import SaveTemplateDialog from './SaveTemplateDialog';
 
 export default function ThreadHistory({threadId}) {
   const [history, setHistory] = useState({loading:true, messages:[], error:''});
   const [reload, setReload] = useState(0);
+  const [templateContent, setTemplateContent] = useState(null);
   const version = useRef(0);
   useEffect(() => {
     const current = ++version.current;
@@ -25,5 +27,5 @@ export default function ThreadHistory({threadId}) {
       if (current === version.current) setHistory(value => ({...value, messages:[...data.messages, ...value.messages], nextCursor:data.nextCursor, loadingMore:false}));
     } catch {if (current === version.current) setHistory(value => ({...value, loadingMore:false, moreError:'이전 대화를 불러오지 못했습니다. 다시 시도하세요.'}));}
   }
-  return <><div className="task-actions"><button type="button" className="secondary" disabled={history.loading || history.loadingMore} onClick={() => setReload(value => value + 1)}>대화 내용 새로고침</button></div><p className="muted">새로고침하면 최신 20턴부터 다시 불러옵니다.</p>{history.loading ? <p className="muted history-status">대화 내용을 불러오는 중…</p> : history.error ? <p className="codex-error" role="alert">{history.error}</p> : <div className="history">{history.nextCursor && <button type="button" className="secondary" disabled={history.loadingMore} onClick={loadOlder}>{history.loadingMore ? '불러오는 중…' : '이전 대화 더 보기'}</button>}{history.moreError && <p className="codex-error" role="alert">{history.moreError}</p>}{history.messages.length ? history.messages.map((m, i) => <article key={i} className={'message ' + m.role}><strong>{m.role === 'user' ? '나' : 'Codex'}</strong><p>{m.text}</p></article>) : <p className="muted">표시할 텍스트 메시지가 없습니다.</p>}</div>}</>;
+  return <><div className="task-actions"><button type="button" className="secondary" disabled={history.loading || history.loadingMore} onClick={() => setReload(value => value + 1)}>대화 내용 새로고침</button></div><p className="muted">새로고침하면 최신 20턴부터 다시 불러옵니다.</p>{history.loading ? <p className="muted history-status">대화 내용을 불러오는 중…</p> : history.error ? <p className="codex-error" role="alert">{history.error}</p> : <div className="history">{history.nextCursor && <button type="button" className="secondary" disabled={history.loadingMore} onClick={loadOlder}>{history.loadingMore ? '불러오는 중…' : '이전 대화 더 보기'}</button>}{history.moreError && <p className="codex-error" role="alert">{history.moreError}</p>}{history.messages.length ? history.messages.map((m, i) => <article key={i} className={'message ' + m.role}><strong>{m.role === 'user' ? '나' : 'Codex'}</strong><p>{m.text}</p>{m.role === 'assistant' && <button type="button" className="save-response" onClick={() => setTemplateContent(m.text)}>템플릿으로 저장</button>}</article>) : <p className="muted">표시할 텍스트 메시지가 없습니다.</p>}</div>}{templateContent !== null && <SaveTemplateDialog content={templateContent} warning="선택한 메시지 한 건을 불러왔습니다. 중간 설명이나 누락된 내용이 없는지 확인하세요." onClose={() => setTemplateContent(null)}/>}</>;
 }
