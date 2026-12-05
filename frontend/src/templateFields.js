@@ -17,3 +17,7 @@ export function fillMissingFields(values, fields) {
 export function renderTemplate(prompt, values) {
   return prompt.replace(tokens, (token, escaped, key) => escaped || fieldValue(values, key).trim() || token);
 }
+
+export function withCompletionCriteria(prompt, criteria, include) {
+  return include && criteria?.trim() ? prompt + '\n\n# 추가 완료 기준\n' + criteria.trim() : prompt;
+}

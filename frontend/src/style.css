@@ -24,6 +24,10 @@
 .secondary:disabled { opacity: .5; cursor: not-allowed; }
 .run-timeout { display: flex; align-items: center; gap: 12px; color: #4e5e74; font-size: 13px; font-weight: 700; margin: 14px 0; }
 .run-timeout select { width: auto; }
+.template-criteria { margin: 16px 0; padding: 14px; border-radius: 9px; background: #f5f7fd; color: #455779; font-size: 13px; }
+.template-criteria p { margin: 6px 0; white-space: pre-wrap; }
+.panel label.criteria-option, .runner label.criteria-option { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; font-weight: 600; }
+.panel label.criteria-option input, .runner label.criteria-option input { width: auto; margin: 0; }
 .latest-message { display: block; margin: 4px auto 12px; padding: 6px 11px; border: 1px solid #dfe5ef; border-radius: 16px; background: #fff; color: #5266c2; font-size: 12px; font-weight: 700; }
 .codex-input-request { padding: 16px; margin: 14px 0; border: 1px solid #cbd7ff; border-radius: 10px; background: #f2f5ff; }
 .codex-input-request h4 { margin: 0 0 7px; color: #354a9c; }

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {fieldValue, fillMissingFields, renderTemplate, templateFields} from './templateFields.js';
+import {fieldValue, fillMissingFields, renderTemplate, templateFields, withCompletionCriteria} from './templateFields.js';
 
 test('renders repeated fields and preserves escaped brackets', () => {
   const prompt = '대상 [이름], 다시 [이름], 배열 \\[1, 2]';
@@ -23,4 +23,10 @@ test('handles field names inherited from Object safely', () => {
   assert.deepEqual(templateFields(prompt), ['__proto__', 'constructor']);
   assert.equal(fieldValue({}, '__proto__'), '');
   assert.equal(renderTemplate(prompt, {['__proto__']:'값', constructor:'이름'}), '값 이름');
+});
+
+test('adds completion criteria only when selected and nonempty', () => {
+  assert.equal(withCompletionCriteria('요청', ' 검증 완료 ', true), '요청\n\n# 추가 완료 기준\n검증 완료');
+  assert.equal(withCompletionCriteria('요청', '검증 완료', false), '요청');
+  assert.equal(withCompletionCriteria('요청', '  ', true), '요청');
 });
