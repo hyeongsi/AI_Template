@@ -95,8 +95,18 @@ public class CodexController {
         List<String> paths;
         try (var reader = where.inputReader(StandardCharsets.UTF_8)) { paths = reader.lines().toList(); }
         where.waitFor(3, TimeUnit.SECONDS);
-        return paths.stream().filter(p -> p.toLowerCase(Locale.ROOT).contains("windowsapps") && p.toLowerCase(Locale.ROOT).endsWith("codex.exe") && Files.isRegularFile(Path.of(p))).findFirst()
-            .orElseThrow(() -> new IOException("Codex desktop executable not found"));
+        Optional<String> onPath = paths.stream().filter(p -> p.toLowerCase(Locale.ROOT).contains("windowsapps") && p.toLowerCase(Locale.ROOT).endsWith("codex.exe") && Files.isRegularFile(Path.of(p))).findFirst();
+        if (onPath.isPresent()) return onPath.get();
+        // A running server can retain an obsolete PATH after the desktop package updates.
+        Process packageQuery = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-AppxPackage -Name 'OpenAI.Codex').InstallLocation").redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        if (!packageQuery.waitFor(10, TimeUnit.SECONDS)) { packageQuery.destroyForcibly(); throw new IOException("Codex package lookup timed out"); }
+        try (var reader = packageQuery.inputReader(StandardCharsets.UTF_8)) {
+            for (String location : reader.lines().filter(line -> !line.isBlank()).toList()) {
+                Path executable = Path.of(location.trim(), "app", "resources", "codex.exe");
+                if (Files.isRegularFile(executable)) return executable.toString();
+            }
+        }
+        throw new IOException("Codex desktop executable not found");
     }
     private JsonNode query(Process process, String method, Map<String, Object> params) throws IOException {
         try (var writer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
