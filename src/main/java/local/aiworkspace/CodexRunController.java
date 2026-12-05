@@ -28,6 +28,9 @@ public class CodexRunController {
         public FollowupRequest(String prompt, String threadId, boolean acknowledgeUncertain, boolean plan, boolean commandApprovals) { this(prompt, threadId, acknowledgeUncertain, plan, commandApprovals, null); }
     }
     public record SaveRetryRequest(String runId) {}
+    public record SteerRequest(String runId, String message) {}
+    public record SteerMessage(String id, String text, String status, String createdAt) {}
+    private record PendingSteer(long rpcId, String messageId, CompletableFuture<String> response) {}
     public record InputResponse(String token, Map<String, String> answers) {}
     public record InputView(String token, JsonNode questions) {}
     private record PendingInput(String token, JsonNode requestId, JsonNode questions) {}
@@ -37,7 +40,7 @@ public class CodexRunController {
     public record Activity(String id, String type, String status) {}
     public record CommandDetail(String id, String command, String cwd, Integer exitCode, boolean truncated, String output, boolean outputTruncated) {}
     public record RunSummary(String status, boolean finalizing, boolean waitingInput, boolean waitingApproval, boolean saveWarning, int failedTools, int rejectedRequests) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes, String finalAnswer, boolean finalAnswerTruncated) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes, String finalAnswer, boolean finalAnswerTruncated, List<SteerMessage> steers) {}
     static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
         volatile Process process;
@@ -47,6 +50,7 @@ public class CodexRunController {
         volatile int failedTools, rejectedRequests;
         volatile PendingInput pendingInput;
         volatile PendingApproval pendingApproval;
+        volatile PendingSteer pendingSteer;
         Boolean outputTruncated = false;
         String finalAnswer;
         boolean finalAnswerTruncated;
@@ -59,10 +63,13 @@ public class CodexRunController {
         final LinkedHashMap<String, Activity> activities = new LinkedHashMap<>();
         final Map<String, CommandDetail> commandDetails = new LinkedHashMap<>();
         final Map<String, JsonNode> approvalItems = new HashMap<>();
+        final List<SteerMessage> steers = new ArrayList<>();
+        final Set<Long> steerRpcIds = new HashSet<>();
+        long nextSteerId = 1000;
         Run(String cwd, String prompt, String threadId, String mode) { this(cwd, prompt, threadId, mode, false, false); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals) { this(cwd, prompt, threadId, mode, plan, commandApprovals, 30); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals, int timeoutMinutes) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.plan = plan; this.commandApprovals = commandApprovals; this.timeoutMinutes = timeoutMinutes; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.timeoutMinutes = view.timeoutMinutes() == null ? 5 : view.timeoutMinutes(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); this.finalAnswer = view.finalAnswer(); this.finalAnswerTruncated = view.finalAnswerTruncated(); this.finalized = true; if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.timeoutMinutes = view.timeoutMinutes() == null ? 5 : view.timeoutMinutes(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); this.finalAnswer = view.finalAnswer(); this.finalAnswerTruncated = view.finalAnswerTruncated(); this.finalized = true; if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); if (view.steers() != null) view.steers().forEach(steer -> steers.add("PENDING".equals(steer.status()) ? new SteerMessage(steer.id(), steer.text(), "UNKNOWN", steer.createdAt()) : steer)); }
         synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining && !Boolean.TRUE.equals(outputTruncated)) { outputTruncated = true; revision++; } if (remaining > 0 && !value.isEmpty()) { output.append(value, 0, Math.min(remaining, value.length())); revision++; } }
         synchronized void appendMessageDelta(String itemId, String value) {
             if (value.isEmpty()) return;
@@ -99,7 +106,7 @@ public class CodexRunController {
             String output = previous.output() + delta;
             commandDetails.put(id, new CommandDetail(id, previous.command(), previous.cwd(), previous.exitCode(), previous.truncated(), output.substring(Math.max(0, output.length() - 20_000)), previous.outputTruncated() || output.length() > 20_000));
         }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes, finalAnswer, finalAnswerTruncated); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes, finalAnswer, finalAnswerTruncated, List.copyOf(steers)); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -149,6 +156,7 @@ public class CodexRunController {
         if (old != null && !old.finalized) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행을 저장하고 있습니다. 잠시 후 다시 시도하세요.");
         if (old != null && (old.status.equals("STARTING") || old.status.equals("RUNNING"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 실행 중인 작업입니다.");
         if (old != null && old.status.equals("UNKNOWN") && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행의 결과를 확인한 후 재실행을 선택하세요.");
+        if (old != null && hasUncertainSteer(old) && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 추가 지시의 전달 결과를 확인하세요.");
         var run = new Run(cwd.toString(), task.prompt(), null, mode, request.plan(), request.commandApprovals(), timeoutMinutes(request.timeoutMinutes()));
         return queue(taskId, old, run);
     }
@@ -159,14 +167,17 @@ public class CodexRunController {
         if (latest != null && !latest.finalized) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행을 저장하고 있습니다. 잠시 후 다시 시도하세요.");
         if (latest != null && ("STARTING".equals(latest.status) || "RUNNING".equals(latest.status) || ("UNKNOWN".equals(latest.status) && !input.acknowledgeUncertain()))) throw new ResponseStatusException(HttpStatus.CONFLICT, "진행 중이거나 결과 확인이 필요한 작업이 있습니다.");
         if (latest != null && latest.process != null && latest.process.isAlive()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행이 정리 중입니다. 잠시 후 다시 시도하세요.");
+        if (latest != null && hasUncertainSteer(latest) && !input.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 추가 지시의 전달 결과를 확인하세요.");
         String threadId = input.threadId() == null ? (latest == null ? null : latest.threadId) : input.threadId();
         Run selected = null;
         for (Run candidate : history.getOrDefault(taskId, List.of())) if (threadId != null && threadId.equals(candidate.threadId)) selected = candidate;
         if (selected == null || !("COMPLETED".equals(selected.status) || "FAILED".equals(selected.status) || "INTERRUPTED".equals(selected.status) || ("UNKNOWN".equals(selected.status) && input.acknowledgeUncertain())) || selected.threadId.isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT, "결과를 확인한 대화에서만 이어서 보낼 수 있습니다.");
+        if (hasUncertainSteer(selected) && !input.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "선택한 대화의 추가 지시 전달 결과를 확인하세요.");
         requireSandboxReady(selected.mode);
         return queue(taskId, latest, new Run(selected.cwd, input.prompt(), selected.threadId, selected.mode, input.plan(), input.commandApprovals(), timeoutMinutes(input.timeoutMinutes())));
     }
     static int timeoutMinutes(Integer value) { if (value == null) return 30; if (!Set.of(5, 15, 30, 60).contains(value)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 실행 시간입니다."); return value; }
+    static boolean hasUncertainSteer(Run run) { synchronized (run) { return run.steers.stream().anyMatch(steer -> "UNKNOWN".equals(steer.status()) || "PENDING".equals(steer.status())); } }
     private void requireSandboxReady(String mode) {
         if (!mode.equals("workspace-write") || !System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win")) return;
         JsonNode readiness = codex.sandboxReadiness();
@@ -184,7 +195,7 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false, null, null, false) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false, null, null, false, List.of()) : run.view();
     }
     @PostMapping("/retry-save") public synchronized RunView retrySave(@PathVariable String taskId, @RequestBody SaveRetryRequest request) {
         tasks.requireTask(taskId);
@@ -196,6 +207,65 @@ public class CodexRunController {
         try { persist(); }
         catch (IOException e) { run.saveWarning = true; throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "실행 결과를 저장하지 못했습니다."); }
         return run.view();
+    }
+    @PostMapping("/steer") public RunView steer(@PathVariable String taskId, @RequestBody SteerRequest request) {
+        Run run;
+        PendingSteer pending;
+        synchronized (this) {
+            tasks.requireTask(taskId);
+            run = runs.get(taskId);
+            if (request.message() == null || request.message().isBlank() || request.message().length() > 20_000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "추가 지시는 1자 이상 20,000자 이하로 입력하세요.");
+            if (run == null || request.runId() == null || !request.runId().equals(run.runId) || !"RUNNING".equals(run.status) || run.writer == null || run.turnId == null || run.threadId == null || run.interruptRequested || hasUncertainSteer(run)) throw new ResponseStatusException(HttpStatus.CONFLICT, "추가 지시를 보낼 수 없는 실행입니다. 현재 상태를 확인하세요.");
+            synchronized (run) {
+                if (run.pendingSteer != null || run.steers.size() >= 30) throw new ResponseStatusException(HttpStatus.CONFLICT, "이 실행의 추가 지시를 더 받을 수 없습니다.");
+                String messageId = UUID.randomUUID().toString();
+                pending = new PendingSteer(run.nextSteerId++, messageId, new CompletableFuture<>());
+                run.steerRpcIds.add(pending.rpcId());
+                run.steers.add(new SteerMessage(messageId, request.message(), "PENDING", Instant.now().toString()));
+                run.pendingSteer = pending;
+            }
+            try { persist(); }
+            catch (IOException e) { synchronized (run) { run.steers.removeIf(steer -> steer.id().equals(pending.messageId())); run.steerRpcIds.remove(pending.rpcId()); run.pendingSteer = null; } throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "추가 지시를 저장하지 못했습니다."); }
+            try { send(run.writer, Map.of("id", pending.rpcId(), "method", "turn/steer", "params", Map.of("threadId", run.threadId, "expectedTurnId", run.turnId, "input", List.of(Map.of("type", "text", "text", request.message()))))); }
+            catch (IOException e) { finishSteer(run, pending.rpcId(), "UNKNOWN"); throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "추가 지시의 전달 여부를 확인하지 못했습니다."); }
+        }
+        try {
+            String result = pending.response().get(15, TimeUnit.SECONDS);
+            if ("REJECTED".equals(result)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Codex가 추가 지시를 받지 않았습니다.");
+            if (!"ACCEPTED".equals(result)) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "추가 지시의 전달 여부를 확인하지 못했습니다.");
+            return run.view();
+        } catch (TimeoutException e) {
+            finishSteer(run, pending.rpcId(), "UNKNOWN");
+            throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "추가 지시의 전달 여부를 확인하지 못했습니다.");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); finishSteer(run, pending.rpcId(), "UNKNOWN");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "추가 지시의 전달 여부를 확인하지 못했습니다.");
+        } catch (ExecutionException e) { throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "추가 지시의 전달 여부를 확인하지 못했습니다."); }
+    }
+    private synchronized boolean finishSteer(Run run, long rpcId, String status) {
+        PendingSteer pending;
+        synchronized (run) {
+            pending = run.pendingSteer;
+            if (pending == null || pending.rpcId() != rpcId) return false;
+            for (int i = 0; i < run.steers.size(); i++) {
+                SteerMessage message = run.steers.get(i);
+                if (message.id().equals(pending.messageId())) { run.steers.set(i, new SteerMessage(message.id(), message.text(), status, message.createdAt())); break; }
+            }
+            run.pendingSteer = null;
+        }
+        try { persist(); } catch (IOException e) { run.saveWarning = true; log.warn("Codex steer state save failed", e); }
+        pending.response().complete(status);
+        return true;
+    }
+    boolean handleSteerResponse(Run run, JsonNode event) {
+        if (event.has("method") || !event.path("id").canConvertToLong()) return false;
+        long id = event.path("id").asLong();
+        PendingSteer steer;
+        synchronized (run) { if (!run.steerRpcIds.contains(id)) return false; steer = run.pendingSteer; }
+        if (steer == null || steer.rpcId() != id) return true;
+        String outcome = event.has("error") ? "REJECTED" : run.turnId != null && run.turnId.equals(event.path("result").path("turnId").asText()) ? "ACCEPTED" : "UNKNOWN";
+        finishSteer(run, steer.rpcId(), outcome);
+        return true;
     }
     @PostMapping("/interrupt") public synchronized RunView interrupt(@PathVariable String taskId) {
         tasks.requireTask(taskId);
@@ -277,6 +347,7 @@ public class CodexRunController {
                 send(writer, Map.of("id",1,"method","initialize","params",Map.of("clientInfo",Map.of("name","ai_workspace","title","AI Workspace","version","0.1.0"),"capabilities",Map.of("experimentalApi",true))));
                 for (String line; (line = reader.readLine()) != null;) {
                     JsonNode event = mapper.readTree(line);
+                    if (handleSteerResponse(run, event)) continue;
                     if (event.has("id") && event.has("error")) {
                         if (event.path("id").asInt(-1) == 4) { run.interruptRequested = false; run.interruptError = "중지 요청을 처리하지 못했습니다. 실행 상태를 확인하세요."; continue; }
                         if (event.path("id").asInt(-1) == 3) run.turnSent = false;
@@ -347,6 +418,8 @@ public class CodexRunController {
             }
         } finally {
             synchronized (run) { run.pendingInput = null; run.pendingApproval = null; run.writer = null; }
+            PendingSteer steer = run.pendingSteer;
+            if (steer != null) finishSteer(run, steer.rpcId(), "UNKNOWN");
             deadline.cancel(false); checkpoint.cancel(false); if (run.process != null) run.process.destroyForcibly();
             finishSaving(run);
         }
