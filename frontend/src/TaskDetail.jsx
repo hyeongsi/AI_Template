@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import TaskRunner from './TaskRunner';
 import ThreadHistory from './ThreadHistory';
 import {filterThreads} from './threadSearch';
+import {readTaskDraft, taskDraftKey} from './taskDraft';
 
 export default function TaskDetail({task, onBack, onUpdated}) {
   const [current, setCurrent] = useState(task);
@@ -13,11 +14,11 @@ export default function TaskDetail({task, onBack, onUpdated}) {
   const [titleSearch, setTitleSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const draftKey = 'ai-workspace:task-draft:' + task.id;
+  const draftKey = taskDraftKey(task.id);
   const [recovered] = useState(() => {
     try {
-      const value = JSON.parse(sessionStorage.getItem(draftKey) || 'null');
-      return value && typeof value.title === 'string' && typeof value.prompt === 'string' ? {draft:value} : {};
+      const draft = readTaskDraft(sessionStorage, task.id);
+      return draft ? {draft} : {};
     } catch { return {warning:'임시 초안을 불러오지 못했습니다.'}; }
   });
   const [editing, setEditing] = useState(!!recovered.draft);
