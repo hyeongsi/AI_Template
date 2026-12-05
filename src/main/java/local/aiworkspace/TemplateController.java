@@ -28,6 +28,10 @@ public class TemplateController {
         else try (var input = getClass().getResourceAsStream("/templates.json")) {
             templates = new ArrayList<>(mapper.readValue(input, type));
         }
+        try (var input = getClass().getResourceAsStream("/common-template.json")) {
+            Template common = mapper.readValue(input, Template.class);
+            if (templates.stream().noneMatch(template -> common.id().equals(template.id()))) templates.add(common);
+        }
     }
 
     @GetMapping public synchronized List<Template> list() { return List.copyOf(templates); }
