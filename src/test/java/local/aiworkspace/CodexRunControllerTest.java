@@ -310,6 +310,22 @@ class CodexRunControllerTest {
         assertNull(mapper.readValue("{\"status\":\"COMPLETED\"}", CodexRunController.RunView.class).outputTruncated());
         assertEquals(0, mapper.readValue("{\"status\":\"COMPLETED\"}", CodexRunController.RunView.class).rejectedRequests());
     }
+    @Test void reportsMissingCodexExecutableSeparately() throws Exception {
+        var mapper = new ObjectMapper();
+        var tasks = new TaskController(mapper, directory.toString());
+        var task = tasks.create(new TaskController.Task(null, "요청", null, "내용", null, null, null, null));
+        var codex = mock(CodexController.class);
+        when(codex.findCodex()).thenThrow(new CodexController.CodexLookupFailure("not found"));
+        var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
+        try {
+            runner.start(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "read-only", false, false));
+            long deadline = System.nanoTime() + 3_000_000_000L;
+            while ((runner.status(task.id()).status().equals("STARTING") || !savedContains(directory.resolve("runs.json"), "실행 파일")) && System.nanoTime() < deadline) Thread.sleep(10);
+            assertEquals("FAILED", runner.status(task.id()).status());
+            assertTrue(runner.status(task.id()).error().contains("실행 파일"));
+            assertTrue(savedContains(directory.resolve("runs.json"), "실행 파일"));
+        } finally { runner.shutdown(); }
+    }
     @Test void reportsStartupFailureAndRejectsInvalidFolder() throws Exception {
         var tasks = new TaskController(new ObjectMapper(), directory.toString());
         var task = tasks.create(new TaskController.Task(null, "요청", "01", "내용", null, null, null, null));

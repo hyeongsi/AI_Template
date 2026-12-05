@@ -45,6 +45,9 @@ public class CodexController {
         RpcFailure(String message) { super(message); }
         boolean isWriterConflict() { return getMessage() != null && getMessage().contains("already has an active writer"); }
     }
+    static class CodexLookupFailure extends IOException {
+        CodexLookupFailure(String message) { super(message); }
+    }
 
     @GetMapping("/threads/{id}/messages") public History messages(@PathVariable String id, @RequestParam(required = false) String cursor) {
         try { UUID.fromString(id); } catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "대화 ID가 올바르지 않습니다."); }
@@ -99,14 +102,14 @@ public class CodexController {
         if (onPath.isPresent()) return onPath.get();
         // A running server can retain an obsolete PATH after the desktop package updates.
         Process packageQuery = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-AppxPackage -Name 'OpenAI.Codex').InstallLocation").redirectError(ProcessBuilder.Redirect.DISCARD).start();
-        if (!packageQuery.waitFor(10, TimeUnit.SECONDS)) { packageQuery.destroyForcibly(); throw new IOException("Codex package lookup timed out"); }
+        if (!packageQuery.waitFor(10, TimeUnit.SECONDS)) { packageQuery.destroyForcibly(); throw new CodexLookupFailure("Codex package lookup timed out"); }
         try (var reader = packageQuery.inputReader(StandardCharsets.UTF_8)) {
             for (String location : reader.lines().filter(line -> !line.isBlank()).toList()) {
                 Path executable = Path.of(location.trim(), "app", "resources", "codex.exe");
                 if (Files.isRegularFile(executable)) return executable.toString();
             }
         }
-        throw new IOException("Codex desktop executable not found");
+        throw new CodexLookupFailure("Codex desktop executable not found");
     }
     private JsonNode query(Process process, String method, Map<String, Object> params) throws IOException {
         try (var writer = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));

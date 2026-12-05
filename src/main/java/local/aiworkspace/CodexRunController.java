@@ -414,7 +414,7 @@ public class CodexRunController {
         } catch (Exception e) {
             if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) {
                 run.status = run.turnSent ? "UNKNOWN" : "FAILED";
-                run.error = run.turnSent ? "실행 결과를 확인하지 못했습니다. Codex 대화를 확인하세요." : e.getMessage() != null && e.getMessage().contains("already has an active writer") ? "다른 Codex 프로세스가 이 대화를 사용 중입니다. 대화를 사용할 수 있게 된 후 다시 시도하세요." : "Codex 실행을 시작하지 못했습니다.";
+                run.error = run.turnSent ? "실행 결과를 확인하지 못했습니다. Codex 대화를 확인하세요." : e instanceof CodexController.CodexLookupFailure ? "Codex 데스크톱 실행 파일을 찾거나 확인하지 못했습니다. 설치 상태를 확인하고 웹 앱 서버를 다시 시작하세요." : e.getMessage() != null && e.getMessage().contains("already has an active writer") ? "다른 Codex 프로세스가 이 대화를 사용 중입니다. 대화를 사용할 수 있게 된 후 다시 시도하세요." : "Codex 실행을 시작하지 못했습니다.";
             }
         } finally {
             synchronized (run) { run.pendingInput = null; run.pendingApproval = null; run.writer = null; }
