@@ -30,6 +30,8 @@
 .task-item .draft-indicator { color: #a45c17; font-weight: 700; }
 .message .markdown { color: #41506b; font-size: 13px; }
 .message .markdown p { white-space: normal; }
+.thread-heading, .thread-selector .muted { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.thread-selector > div:first-child, .thread-choice select { min-width: 0; }
 #task-search { margin-bottom: 14px; }
 .thread-search-label { display: block; margin: 18px 0 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 .section-title .task-actions { margin-top: 0; }
