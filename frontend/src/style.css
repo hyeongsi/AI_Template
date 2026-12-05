@@ -23,6 +23,7 @@
 .steer-message small { display: block; color: #647493; margin-top: 5px; }
 .template-preview { margin-top: 14px; }
 .template-preview .task-prompt { max-height: 240px; overflow: auto; }
+.card-actions { display: flex; gap: 8px; }
 .output-notice { padding: 10px 12px; border-radius: 8px; background: #fff5e8; color: #805315; font-size: 12px; }
 .task-search-label { display: block; margin-bottom: 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 .section-title .task-actions { margin-top: 0; }
