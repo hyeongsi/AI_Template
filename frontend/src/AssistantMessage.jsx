@@ -14,6 +14,6 @@ function CodeBlock({children}) {
   return <div className="code-block"><div className="code-toolbar"><span>코드</span><button type="button" onClick={copy}>{status}</button></div><pre>{children}</pre></div>;
 }
 
-export default function AssistantMessage({text}) {
-  return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{pre:CodeBlock, a:({node, ...props}) => <a {...props} target="_blank" rel="noopener noreferrer"/>, table:({node, ...props}) => <div className="table-scroll"><table {...props}/></div>}}>{text}</ReactMarkdown></div>;
+export default function AssistantMessage({text, showImages = true}) {
+  return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{pre:CodeBlock, a:({node, ...props}) => <a {...props} target="_blank" rel="noopener noreferrer"/>, table:({node, ...props}) => <div className="table-scroll"><table {...props}/></div>, ...(!showImages && {img:({alt}) => <span>{alt || '이미지'}</span>})}}>{text}</ReactMarkdown></div>;
 }

@@ -28,6 +28,8 @@
 .task-search-label { display: block; margin-bottom: 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 #task-status-filter { margin-top: 0; }
 .task-item .draft-indicator { color: #a45c17; font-weight: 700; }
+.message .markdown { color: #41506b; font-size: 13px; }
+.message .markdown p { white-space: normal; }
 #task-search { margin-bottom: 14px; }
 .thread-search-label { display: block; margin: 18px 0 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 .section-title .task-actions { margin-top: 0; }
