@@ -1,12 +1,21 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {fieldValue, renderTemplate, templateFields} from './templateFields.js';
+import {fieldValue, fillMissingFields, renderTemplate, templateFields} from './templateFields.js';
 
 test('renders repeated fields and preserves escaped brackets', () => {
   const prompt = '대상 [이름], 다시 [이름], 배열 \\[1, 2]';
   assert.deepEqual(templateFields(prompt), ['이름']);
   assert.equal(renderTemplate(prompt, {'이름':' 홍길동 '}), '대상 홍길동, 다시 홍길동, 배열 [1, 2]');
   assert.equal(renderTemplate(prompt, {}), '대상 [이름], 다시 [이름], 배열 [1, 2]');
+});
+
+test('fills only blank fields and handles special field names', () => {
+  const values = {name:'홍길동', empty:'  '};
+  const filled = fillMissingFields(values, ['name', 'empty', '__proto__']);
+  assert.equal(filled.name, '홍길동');
+  assert.equal(filled.empty, '미정');
+  assert.equal(fieldValue(filled, '__proto__'), '미정');
+  assert.equal(values.empty, '  ');
 });
 
 test('handles field names inherited from Object safely', () => {

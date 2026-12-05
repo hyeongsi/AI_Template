@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {fieldValue, renderTemplate, templateFields} from './templateFields';
+import {fieldValue, fillMissingFields, renderTemplate, templateFields} from './templateFields';
 
 export default function ChatTemplatePicker({onInsert, disabled}) {
   const [templates, setTemplates] = useState([]);
@@ -19,5 +19,5 @@ export default function ChatTemplatePicker({onInsert, disabled}) {
     if (!template || missing.length) return;
     onInsert(renderTemplate(template.prompt, values));
   }
-  return <details className="chat-templates"><summary>템플릿으로 메시지 작성</summary><div className="template-picker"><label htmlFor="chat-template">템플릿 선택</label><select id="chat-template" disabled={disabled} value={selected} onChange={e => {setSelected(e.target.value);setValues({});}}><option value="">템플릿을 선택하세요</option>{templates.map(item => <option key={item.id} value={item.id}>{item.cat || '미분류'} · {item.title}</option>)}</select>{error && <p className="codex-error" role="alert">{error}</p>}{fields.map(field => <label key={field}>{field}<textarea rows="2" disabled={disabled} value={fieldValue(values, field)} onChange={e => setValues({...values,[field]:e.target.value})}/></label>)}{template && <><p className="muted">{missing.length ? `미입력 ${missing.length}개` : '입력한 내용으로 메시지를 만듭니다.'}</p><button type="button" className="secondary" disabled={disabled || missing.length > 0} onClick={insert}>메시지에 넣기</button></>}</div></details>;
+  return <details className="chat-templates"><summary>템플릿으로 메시지 작성</summary><div className="template-picker"><label htmlFor="chat-template">템플릿 선택</label><select id="chat-template" disabled={disabled} value={selected} onChange={e => {setSelected(e.target.value);setValues({});}}><option value="">템플릿을 선택하세요</option>{templates.map(item => <option key={item.id} value={item.id}>{item.cat || '미분류'} · {item.title}</option>)}</select>{error && <p className="codex-error" role="alert">{error}</p>}{fields.map(field => <label key={field}>{field}<textarea rows="2" disabled={disabled} value={fieldValue(values, field)} onChange={e => setValues({...values,[field]:e.target.value})}/></label>)}{template && <><p className="muted">{missing.length ? `미입력 ${missing.length}개` : '입력한 내용으로 메시지를 만듭니다.'}</p><div className="task-actions">{missing.length > 0 && <button type="button" className="secondary" disabled={disabled} onClick={() => setValues(fillMissingFields(values, fields))}>빈 항목을 미정으로 채우기</button>}<button type="button" className="secondary" disabled={disabled || missing.length > 0} onClick={insert}>메시지에 넣기</button></div></>}</div></details>;
 }
