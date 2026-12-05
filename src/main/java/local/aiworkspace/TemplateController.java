@@ -28,9 +28,9 @@ public class TemplateController {
         else try (var input = getClass().getResourceAsStream("/templates.json")) {
             templates = new ArrayList<>(mapper.readValue(input, type));
         }
-        try (var input = getClass().getResourceAsStream("/common-template.json")) {
-            Template common = mapper.readValue(input, Template.class);
-            if (templates.stream().noneMatch(template -> common.id().equals(template.id()))) templates.add(common);
+        for (String resource : List.of("/common-template.json", "/generator-template.json")) try (var input = getClass().getResourceAsStream(resource)) {
+            Template bundled = mapper.readValue(input, Template.class);
+            if (templates.stream().noneMatch(template -> bundled.id().equals(template.id()))) templates.add(bundled);
         }
     }
 

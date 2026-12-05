@@ -22,6 +22,7 @@
 .chat-activity pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; padding: 10px; background: #f7f8fb; border: 1px solid #e8ecf3; border-radius: 8px; }
 .output-notice { padding: 10px 12px; border-radius: 8px; background: #fff5e8; color: #805315; font-size: 12px; }
 .task-search-label { display: block; margin-bottom: 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
+.section-title .task-actions { margin-top: 0; }
 .secondary:disabled { opacity: .5; cursor: not-allowed; }
 .run-timeout { display: flex; align-items: center; gap: 12px; color: #4e5e74; font-size: 13px; font-weight: 700; margin: 14px 0; }
 .run-timeout select { width: auto; }
