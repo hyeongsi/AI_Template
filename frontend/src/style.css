@@ -34,6 +34,10 @@
 .thread-selector > div:first-child, .thread-choice select { min-width: 0; }
 .panel .thread-auto-check { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
 .panel .thread-auto-check input { display: inline-block; width: auto; margin: 0; }
+.favorites-filter { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: #51627b; font-size: 13px; }
+.favorites-filter input { width: auto; margin: 0; }
+.favorite-toggle { font-size: 19px; }
+.favorite-toggle[aria-pressed="true"] { color: #af7715; }
 #task-search { margin-bottom: 14px; }
 .thread-search-label { display: block; margin: 18px 0 8px; color: #4e5e74; font-size: 13px; font-weight: 700; }
 .section-title .task-actions { margin-top: 0; }
