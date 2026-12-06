@@ -40,12 +40,13 @@ public class CodexRunController {
     public record Activity(String id, String type, String status) {}
     public record CommandDetail(String id, String command, String cwd, Integer exitCode, boolean truncated, String output, boolean outputTruncated) {}
     public record RunSummary(String status, boolean finalizing, boolean waitingInput, boolean waitingApproval, boolean saveWarning, int failedTools, int rejectedRequests, boolean steerUncertain) {}
-    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes, String finalAnswer, boolean finalAnswerTruncated, List<SteerMessage> steers) {}
+    public record RunView(String status, String threadId, String output, String error, String cwd, String runId, String startedAt, String prompt, String mode, int failedTools, boolean interruptRequested, String interruptError, List<Activity> activities, Boolean outputTruncated, int rejectedRequests, boolean plan, boolean commandApprovals, boolean saveWarning, boolean finalizing, Integer timeoutMinutes, String finalAnswer, boolean finalAnswerTruncated, List<SteerMessage> steers, String deliveryStatus) {}
     static class Run {
         volatile String status = "STARTING", threadId, turnId, error, interruptError;
         volatile Process process;
         volatile BufferedWriter writer;
         volatile boolean turnSent;
+        volatile String deliveryStatus = "NOT_SENT";
         volatile boolean interruptRequested, saveWarning, finalized;
         volatile int failedTools, rejectedRequests;
         volatile PendingInput pendingInput;
@@ -69,7 +70,8 @@ public class CodexRunController {
         Run(String cwd, String prompt, String threadId, String mode) { this(cwd, prompt, threadId, mode, false, false); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals) { this(cwd, prompt, threadId, mode, plan, commandApprovals, 30); }
         Run(String cwd, String prompt, String threadId, String mode, boolean plan, boolean commandApprovals, int timeoutMinutes) { this.cwd = cwd; this.prompt = prompt; this.threadId = threadId; this.mode = mode; this.plan = plan; this.commandApprovals = commandApprovals; this.timeoutMinutes = timeoutMinutes; this.runId = UUID.randomUUID().toString(); this.startedAt = Instant.now().toString(); }
-        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.timeoutMinutes = view.timeoutMinutes() == null ? 5 : view.timeoutMinutes(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); this.finalAnswer = view.finalAnswer(); this.finalAnswerTruncated = view.finalAnswerTruncated(); this.finalized = true; if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); if (view.steers() != null) view.steers().forEach(steer -> steers.add("PENDING".equals(steer.status()) ? new SteerMessage(steer.id(), steer.text(), "UNKNOWN", steer.createdAt()) : steer)); }
+        Run(RunView view) { this.cwd = view.cwd(); this.status = view.status(); this.threadId = view.threadId(); this.error = view.error(); this.runId = view.runId() == null ? UUID.randomUUID().toString() : view.runId(); this.startedAt = view.startedAt(); this.prompt = view.prompt(); this.mode = view.mode() == null ? "read-only" : view.mode(); this.plan = view.plan(); this.commandApprovals = view.commandApprovals(); this.timeoutMinutes = view.timeoutMinutes() == null ? 5 : view.timeoutMinutes(); this.failedTools = view.failedTools(); this.rejectedRequests = view.rejectedRequests(); this.outputTruncated = view.outputTruncated(); this.finalAnswer = view.finalAnswer(); this.finalAnswerTruncated = view.finalAnswerTruncated(); this.deliveryStatus = view.deliveryStatus(); this.finalized = true; if (view.output() != null) this.output.append(view.output()); if (view.activities() != null) view.activities().forEach(activity -> activities.put(activity.id(), activity)); if (view.steers() != null) view.steers().forEach(steer -> steers.add("PENDING".equals(steer.status()) ? new SteerMessage(steer.id(), steer.text(), "UNKNOWN", steer.createdAt()) : steer)); }
+        synchronized void delivery(String value) { if (!Objects.equals(deliveryStatus, value)) { deliveryStatus = value; revision++; } }
         synchronized void append(String value) { int remaining = Math.max(0, 100_000 - output.length()); if (value.length() > remaining && !Boolean.TRUE.equals(outputTruncated)) { outputTruncated = true; revision++; } if (remaining > 0 && !value.isEmpty()) { output.append(value, 0, Math.min(remaining, value.length())); revision++; } }
         synchronized void appendMessageDelta(String itemId, String value) {
             if (value.isEmpty()) return;
@@ -106,7 +108,7 @@ public class CodexRunController {
             String output = previous.output() + delta;
             commandDetails.put(id, new CommandDetail(id, previous.command(), previous.cwd(), previous.exitCode(), previous.truncated(), output.substring(Math.max(0, output.length() - 20_000)), previous.outputTruncated() || output.length() > 20_000));
         }
-        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes, finalAnswer, finalAnswerTruncated, List.copyOf(steers)); }
+        synchronized RunView view() { return new RunView(status, threadId, output.toString(), error, cwd, runId, startedAt, prompt, mode, failedTools, interruptRequested, interruptError, List.copyOf(activities.values()), outputTruncated, rejectedRequests, plan, commandApprovals, saveWarning, !finalized && !Set.of("STARTING", "RUNNING").contains(status), timeoutMinutes, finalAnswer, finalAnswerTruncated, List.copyOf(steers), deliveryStatus); }
     }
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private final Map<String, List<Run>> history = new HashMap<>();
@@ -133,7 +135,7 @@ public class CodexRunController {
                 for (JsonNode value : values) {
                     Run run = new Run(mapper.treeToValue(value, RunView.class));
                     if (run.status == null) throw new IOException("Invalid run status");
-                    if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.status = "UNKNOWN"; run.error = "서버가 실행 중 종료되어 결과를 확인해야 합니다. 재실행 전에 Codex 대화를 확인하세요."; }
+                    if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.status = "UNKNOWN"; if (run.deliveryStatus != null && !run.deliveryStatus.equals("ACCEPTED")) run.deliveryStatus = "UNKNOWN"; run.error = "서버가 실행 중 종료되어 결과를 확인해야 합니다. 재실행 전에 Codex 대화를 확인하세요."; }
                     records.add(run);
                 }
                 if (!records.isEmpty()) { history.put(entry.getKey(), records); runs.put(entry.getKey(), records.get(records.size() - 1)); }
@@ -209,7 +211,7 @@ public class CodexRunController {
     @GetMapping public RunView status(@PathVariable String taskId) {
         tasks.requireTask(taskId);
         Run run = runs.get(taskId);
-        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false, null, null, false, List.of()) : run.view();
+        return run == null ? new RunView("NOT_STARTED", null, "", null, null, null, null, null, null, 0, false, null, List.of(), false, 0, false, false, false, false, null, null, false, List.of(), null) : run.view();
     }
     @PostMapping("/retry-save") public synchronized RunView retrySave(@PathVariable String taskId, @RequestBody SaveRetryRequest request) {
         tasks.requireTask(taskId);
@@ -349,7 +351,7 @@ public class CodexRunController {
         synchronized (run) { return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(List.copyOf(run.commandDetails.values())); }
     }
     private void execute(Run run, String prompt) {
-        ScheduledFuture<?> deadline = timer.schedule(() -> { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다. Codex 대화에서 결과를 확인하세요."; run.status = run.turnSent ? "UNKNOWN" : "FAILED"; if (run.process != null) run.process.destroyForcibly(); } }, run.timeoutMinutes, TimeUnit.MINUTES);
+        ScheduledFuture<?> deadline = timer.schedule(() -> { synchronized (run) { if (run.status.equals("STARTING") || run.status.equals("RUNNING")) { run.error = "실행 시간이 초과됐습니다. Codex 대화에서 결과를 확인하세요."; run.status = run.turnSent ? "UNKNOWN" : "FAILED"; if (run.process != null) run.process.destroyForcibly(); } } }, run.timeoutMinutes, TimeUnit.MINUTES);
         ScheduledFuture<?> checkpoint = timer.scheduleWithFixedDelay(() -> { try { checkpoint(run); } catch (IOException e) { log.warn("Codex response checkpoint failed; will retry", e); } }, 3, 3, TimeUnit.SECONDS);
         try {
             Process process = new ProcessBuilder(codex.findCodex(), "app-server").redirectError(ProcessBuilder.Redirect.DISCARD).start();
@@ -364,7 +366,7 @@ public class CodexRunController {
                     if (handleSteerResponse(run, event)) continue;
                     if (event.has("id") && event.has("error")) {
                         if (event.path("id").asInt(-1) == 4) { run.interruptRequested = false; run.interruptError = "중지 요청을 처리하지 못했습니다. 실행 상태를 확인하세요."; continue; }
-                        if (event.path("id").asInt(-1) == 3) run.turnSent = false;
+                        if (event.path("id").asInt(-1) == 3) { run.turnSent = false; run.delivery("REJECTED"); }
                         throw new IOException(event.path("error").path("message").asText("Codex 요청 실패"));
                     }
                     if (event.path("id").asInt(-1) == 1 && event.has("result")) {
@@ -383,11 +385,16 @@ public class CodexRunController {
                         String model = event.path("result").path("model").asText();
                         if (model.isBlank()) throw new IOException("실행 모델을 확인하지 못했습니다.");
                         turnParams.put("collaborationMode", Map.of("mode", run.plan ? "plan" : "default", "settings", Map.of("model", model)));
-                        run.turnSent = true;
+                        synchronized (run) {
+                            if (run.status.equals("FAILED") || run.status.equals("UNKNOWN")) return;
+                            run.turnSent = true;
+                            run.delivery("UNKNOWN");
+                        }
                         send(writer, Map.of("id",3,"method","turn/start","params",turnParams));
                     } else if (event.path("id").asInt(-1) == 3 && event.has("result")) {
                         run.turnId = event.path("result").path("turn").path("id").asText(null);
                         if (run.turnId == null || run.turnId.isBlank()) throw new IOException("실행 ID를 확인하지 못했습니다.");
+                        run.delivery("ACCEPTED");
                         if (!run.status.equals("FAILED") && !run.status.equals("UNKNOWN")) run.status = "RUNNING";
                     } else if (event.path("method").asText().equals("item/agentMessage/delta")) {
                         run.appendMessageDelta(event.path("params").path("itemId").asText(null), event.path("params").path("delta").asText(""));
@@ -561,5 +568,10 @@ public class CodexRunController {
         finally { run.finalized = true; }
     }
     private void send(BufferedWriter writer, Object value) throws IOException { synchronized (writer) { writer.write(mapper.writeValueAsString(value)); writer.newLine(); writer.flush(); } }
-    @PreDestroy void shutdown() { runs.values().forEach(run -> { if (run.process != null) run.process.destroyForcibly(); }); workers.shutdownNow(); timer.shutdownNow(); }
+    @PreDestroy void shutdown() {
+        runs.values().forEach(run -> { if (run.process != null) run.process.destroyForcibly(); });
+        workers.shutdownNow(); timer.shutdownNow();
+        try { workers.awaitTermination(5, TimeUnit.SECONDS); timer.awaitTermination(5, TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
 }
