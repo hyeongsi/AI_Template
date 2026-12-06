@@ -7,3 +7,11 @@ export function deliveryLabel(run) {
     default: return '';
   }
 }
+
+export function canRestoreRequest(run) {
+  return run.status === 'FAILED' && ['NOT_SENT', 'REJECTED'].includes(run.deliveryStatus) && typeof run.prompt === 'string' && !!run.prompt.trim();
+}
+
+export function appendRestoredDraft(draft, text) {
+  return draft ? draft + '\n\n' + text : text;
+}
