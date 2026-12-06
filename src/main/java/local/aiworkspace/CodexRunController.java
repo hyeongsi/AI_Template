@@ -143,11 +143,19 @@ public class CodexRunController {
     }
 
     @PostMapping public synchronized RunView start(@PathVariable String taskId, @RequestBody RunRequest request) {
+        return start(taskId, request, false);
+    }
+    @PostMapping("/linked") public synchronized RunView startLinked(@PathVariable String taskId, @RequestBody RunRequest request) {
+        return start(taskId, request, true);
+    }
+    private RunView start(String taskId, RunRequest request, boolean linked) {
         var task = tasks.requireTask(taskId);
         if (!"DRAFT".equals(task.status())) throw new ResponseStatusException(HttpStatus.CONFLICT, "실행 전 작업만 실행할 수 있습니다.");
+        if (linked && (task.threadId() == null || task.threadId().isBlank())) throw new ResponseStatusException(HttpStatus.CONFLICT, "연결된 대화가 없습니다.");
         if (request.cwd() == null || request.cwd().isBlank()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "작업 폴더를 입력하세요.");
         String mode = request.mode() == null ? "read-only" : request.mode();
         if (!Set.of("read-only", "workspace-write").contains(mode)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "지원하지 않는 작업 권한입니다.");
+        if (linked && (!mode.equals("read-only") || request.commandApprovals())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "기존 대화는 승인 없는 읽기 전용으로만 실행할 수 있습니다.");
         requireSandboxReady(mode);
         Path cwd;
         try { cwd = Path.of(request.cwd()); if (!cwd.isAbsolute() || !Files.isDirectory(cwd)) throw new IllegalArgumentException(); cwd = cwd.toRealPath(); }
@@ -157,7 +165,12 @@ public class CodexRunController {
         if (old != null && (old.status.equals("STARTING") || old.status.equals("RUNNING"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 실행 중인 작업입니다.");
         if (old != null && old.status.equals("UNKNOWN") && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 실행의 결과를 확인한 후 재실행을 선택하세요.");
         if (old != null && hasUncertainSteer(old) && !request.acknowledgeUncertain()) throw new ResponseStatusException(HttpStatus.CONFLICT, "이전 추가 지시의 전달 결과를 확인하세요.");
-        var run = new Run(cwd.toString(), task.prompt(), null, mode, request.plan(), request.commandApprovals(), timeoutMinutes(request.timeoutMinutes()));
+        if (linked && !request.acknowledgeUncertain()) {
+            Run prior = null;
+            for (Run candidate : history.getOrDefault(taskId, List.of())) if (task.threadId().equals(candidate.threadId)) prior = candidate;
+            if (prior != null && ("UNKNOWN".equals(prior.status) || hasUncertainSteer(prior))) throw new ResponseStatusException(HttpStatus.CONFLICT, "연결된 대화의 이전 실행 결과를 확인하세요.");
+        }
+        var run = new Run(cwd.toString(), task.prompt(), linked ? task.threadId() : null, mode, request.plan(), request.commandApprovals(), timeoutMinutes(request.timeoutMinutes()));
         return queue(taskId, old, run);
     }
     @PostMapping("/followup") public synchronized RunView followup(@PathVariable String taskId, @RequestBody FollowupRequest input) {
@@ -358,10 +371,11 @@ public class CodexRunController {
                         send(writer, Map.of("method","initialized"));
                         String policy = run.commandApprovals ? "on-request" : "never";
                         if (run.threadId == null) send(writer, Map.of("id",2,"method","thread/start","params",Map.of("cwd",run.cwd,"approvalPolicy",policy,"sandbox",run.mode)));
-                        else send(writer, Map.of("id",2,"method","thread/resume","params",Map.of("threadId",run.threadId,"excludeTurns",true,"approvalPolicy",policy,"sandbox",run.mode)));
+                        else send(writer, Map.of("id",2,"method","thread/resume","params",Map.of("threadId",run.threadId,"cwd",run.cwd,"excludeTurns",true,"approvalPolicy",policy,"sandbox",run.mode)));
                     } else if (event.path("id").asInt(-1) == 2 && event.has("result")) {
-                        run.threadId = event.path("result").path("thread").path("id").asText();
-                        if (run.threadId.isBlank()) throw new IOException("대화를 생성하지 못했습니다.");
+                        String resumedId = event.path("result").path("thread").path("id").asText();
+                        if (resumedId.isBlank() || (run.threadId != null && !run.threadId.equals(resumedId))) throw new IOException("대화 ID를 확인하지 못했습니다.");
+                        run.threadId = resumedId;
                         persist();
                         if (run.status.equals("FAILED") || run.status.equals("UNKNOWN")) return;
                         Map<String, Object> turnParams = new HashMap<>();

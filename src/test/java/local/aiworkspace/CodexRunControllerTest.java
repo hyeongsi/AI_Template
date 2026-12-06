@@ -10,6 +10,46 @@ import static org.mockito.Mockito.*;
 
 class CodexRunControllerTest {
     @TempDir Path directory;
+    @Test void resumesOnlyTheLinkedThreadInReadOnlyMode() throws Exception {
+        var mapper = new ObjectMapper();
+        var tasks = new TaskController(mapper, directory.toString());
+        var task = tasks.create(new TaskController.Task(null, "연결 테스트", null, "저장된 요청", null, null, null, null));
+        var codex = mock(CodexController.class);
+        when(codex.findCodex()).thenReturn(directory.resolve("missing-codex").toString());
+        var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
+        try {
+            var request = new CodexRunController.RunRequest(directory.toString(), false, "read-only", false, false);
+            assertThrows(ResponseStatusException.class, () -> runner.startLinked(task.id(), request));
+            String threadId = java.util.UUID.randomUUID().toString();
+            tasks.selectThread(task.id(), new TaskController.ThreadSelection(threadId, "기존 대화"));
+            assertThrows(ResponseStatusException.class, () -> runner.startLinked(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "workspace-write", false, false)));
+            assertThrows(ResponseStatusException.class, () -> runner.startLinked(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "read-only", false, true)));
+            assertTrue(runner.history(task.id()).isEmpty());
+            var started = runner.startLinked(task.id(), request);
+            assertEquals(threadId, started.threadId());
+            assertEquals("저장된 요청", started.prompt());
+            assertEquals("read-only", started.mode());
+            assertEquals(directory.toRealPath().toString(), started.cwd());
+        } finally { runner.shutdown(); }
+    }
+    @Test void linkedResumeRequiresReviewOfAnOlderUncertainRun() throws Exception {
+        var mapper = new ObjectMapper();
+        var tasks = new TaskController(mapper, directory.toString());
+        var task = tasks.create(new TaskController.Task(null, "연결 테스트", null, "저장된 요청", null, null, null, null));
+        String threadId = java.util.UUID.randomUUID().toString();
+        tasks.selectThread(task.id(), new TaskController.ThreadSelection(threadId, "기존 대화"));
+        mapper.writeValue(directory.resolve("runs.json").toFile(), java.util.Map.of(task.id(), java.util.List.of(
+            java.util.Map.of("status", "UNKNOWN", "threadId", threadId, "cwd", directory.toString(), "mode", "read-only"),
+            java.util.Map.of("status", "COMPLETED", "threadId", java.util.UUID.randomUUID().toString(), "cwd", directory.toString(), "mode", "read-only"))));
+        var codex = mock(CodexController.class);
+        when(codex.findCodex()).thenReturn(directory.resolve("missing-codex").toString());
+        var runner = new CodexRunController(mapper, tasks, codex, directory.toString());
+        try {
+            assertThrows(ResponseStatusException.class, () -> runner.startLinked(task.id(), new CodexRunController.RunRequest(directory.toString(), false, "read-only", false, false)));
+            assertEquals(2, runner.history(task.id()).size());
+            assertEquals(threadId, runner.startLinked(task.id(), new CodexRunController.RunRequest(directory.toString(), true, "read-only", false, false)).threadId());
+        } finally { runner.shutdown(); }
+    }
     @Test void steersActiveTurnAndRecordsUncertainDeliveryWithoutRetry() throws Exception {
         var mapper = new ObjectMapper();
         var tasks = new TaskController(mapper, directory.toString());
