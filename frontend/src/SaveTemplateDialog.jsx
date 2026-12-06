@@ -11,6 +11,12 @@ export default function SaveTemplateDialog({content, warning, onClose}) {
     if (!saving && (saved || !dirty || window.confirm('작성 중인 템플릿을 닫으면 수정 내용이 사라집니다. 닫으시겠습니까?'))) onClose();
   }
   useEffect(() => { dialog.current?.showModal(); return () => { if (dialog.current?.open) dialog.current.close(); }; }, []);
+  useEffect(() => {
+    if (!dirty || saved) return;
+    function warn(event) { event.preventDefault(); event.returnValue = ''; }
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty, saved]);
   async function save(event) {
     event.preventDefault(); setSaving(true); setMessage('');
     try {
